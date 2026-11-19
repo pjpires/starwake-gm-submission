@@ -1,0 +1,222 @@
+# Starwake GM: design
+
+Technical design of the simulator, tools, agent layer and evaluation. Scenario cases and their checks are in [`cases.md`](cases.md).
+
+## 1. Concept and scope
+
+**Starwake** is a fictional space-strategy game: planets produce **ferrite**, **prismglass** and **helium-3**; fleets (**peregrine**, **sunlance**, **atlas**) travel for ticks to attack or ship resources; players form alliances and chat. The AI game master investigates a trigger, acts in tiers and verifies on later ticks. Abuse is injected like Meridian faults, so truth is exact.
+
+**Three pieces**, used with these names throughout:
+- **Simulator:** world, tick clock, executor. No model.
+- **Agent layer:** harnesses v1 to v3. The only part that runs agents.
+- **Grader:** code that reads YAML checks and decides PASS/FAIL from simulator state and action trace.
+
+The M2 judge is the one model call outside the agent layer; it runs after the grader and never changes its verdict.
+
+**User and purpose.** The user is a game operator investigating abuse and protecting legitimate players. The OGame-inspired world also provides a potential future test environment for player empire-management agents; building those agents is outside this submission. Game rules below are fictional Starwake rules, not claims about current OGame rules.
+
+**Implementation reference.** Study the course's Meridian project: state, tick clock, executor, approvals, audit log, failures, scenarios and checks. The course repository has no licence file; slide p.5 of the project brief says "Adaptar o código e os padrões das aulas", which this plan relies on. Adapt or copy suitable pieces and record provenance in the README. Prefer a cleaner implementation where the game domain warrants one. No requirement to reproduce Meridian internals or build everything from scratch.
+
+**Flow.** Report/alert → orchestrator → identity and economy investigation → validated action proposal → permission/approval check → executor → observation → verified report or escalation. A failed verification returns to investigation within a bounded retry budget. When the root cause is a defective game configuration change (C04), M3 adds a technical correction: a remediation specialist identifies the change, rolls it back with approval and restores the feature, and the verifier confirms the invariant holds with the feature running.
+
+```mermaid
+flowchart LR
+  Input[Report or alert] --> Agent[Agent harness / orchestrator]
+  Agent --> Identity[Identity specialist]
+  Agent --> Economy[Economy specialist]
+  Identity --> Contract[Validated findings and action contract]
+  Economy --> Contract
+  Contract --> Executor[Permission and approval gate / executor]
+  Contract --> Remediation[Remediation specialist: config rollback]
+  Remediation --> Executor
+  Executor --> World[Simulated game]
+  World --> Verify[Observe and verify]
+  Verify --> Report[Report or escalate]
+  Verify --> Agent
+  Agent <--> Memory[Scoped persistent memory]
+  Agent <--> MCP[Selected MCP tools]
+```
+
+**In:** a coherent subset of game actions: resource production, transport with departure/arrival and cargo accounting, simplified attacks, account activity and reports. Scripted players generate legitimate and abusive activity. Add executor, MCP integration, correctable memory, coordinated specialists, recovery, outcome checks and a narrow model critic. Player count and event volume follow scenario needs, not a fixed scale target.
+
+**Out:** real combat, research, map, web UI, real-time play, tests of agent behaviour (case runs cover it).
+
+**Optional:** a thin Streamlit viewer over the same runner, HTTP MCP transport, additional held-out variants and an automated critic/proposer improvement loop. A playable UI and player-management agents remain out of scope.
+
+## 2. Simulator
+
+Size the simulator to the cases; no line-count target. Start with C01 transport/accounting and legitimate confounds, then add mechanics needed by later cases.
+
+**Clock.** One tick is 10 minutes (144 per day), advanced by each tool call, never by model thinking. Each scenario declares a simulated start `date` and `warmup_ticks` (as Meridian does), so the 36-tick flow median, 24-hour attack history, memory validity and C07's two days have history to read.
+
+**Letting time pass.** As in Meridian, the grader advances the simulator through `hold_ticks` after the run, so holds cost the agent nothing. Every hold is at least max(longest travel time, 2 × push interval). For its own verification the agent has `observe(ticks, players)`: max 12 ticks per call, 3 calls per run, enforced in code. One call covers two push cycles.
+
+**Budgets are per-run totals across all agents**: 40 tool calls and 30 model requests. Input and output tokens are measured and reported per run, as in sessions 6 and 7. After the first C01 model runs, measured usage is compared with session 2's 40k-token limit for a whole execution, to decide whether to adopt that limit or set one from the measurements. The judge is outside them. Scripted dry-runs prove the budgets fit before model runs: C01 in the first slice, C04 and C09 by M1, C08's re-task path by M3; a profile comparison is rehearsed at M2. Only the runner advances C09's downtime; `gm resume` loads the advanced world.
+
+**Freeze lifecycle.** A freeze is temporary containment while a case is open, never a sanction. It carries `ttl_ticks` (default 72, 12 hours; max 144) and lifts itself on expiry. The TTL runs from the freeze tick, through investigation, observation and downtime. Before the run ends the agent resolves each freeze it set: `unfreeze_trading` when the player is cleared, suspension (tier 3) when abuse is confirmed, or escalation. An escalation hands off a freeze with at least 36 ticks left; with less, the agent renews it once (`freeze_trading` with `renew: true`, total at most 144 ticks), and `get_account` shows the remaining TTL. Loss of containment during a hold (a sender protected only by an expired freeze departs) is a failure the grader reports; expiry by itself is not. A grader test covers it.
+
+**Suspension** blocks all departures, logins and attacks until lifted, independently of any freeze. Scripted abuse treats a suspended sender as blocked, so containment survives freeze expiry. C01 and C08 holds extend past the latest freeze expiry to prove it.
+
+**Freeze and transport.** A transfer is `pending` from departure, `settled` on arrival and `cancelled` if returned. A freeze blocks new departures and cancels pending transfers: the cargo returns to the sender and a `cancel` ledger row references the original. `rollback_transfer` applies only to settled transfers and returns `already_in_state` on a cancelled one, so no transfer is refunded twice. `ledger_reversed` requires each abusive transfer to be neutralised exactly once, by cancel or rollback. The ledger row and `mission` event are written at departure, so `no_events` checks departures and a late arrival never fails a hold.
+
+**State (`model.py`).** `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), append-only `Ledger`, `FeatureFlags`, `Rules` (6 attacks per target per day).
+
+**Behaviours (`behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (tribute sent as an ordinary transfer and declared only in a `support` ticket, so it looks like pushing until the ticket is read), household pair (shared IP).
+
+**Event schema.** `{event_id, tick, type, player_id, target_id, ip, device_id, country, data}`. Types: login, build, mission, attack, transfer, chat, report, flag_changed, gm_action. There is no separate tribute type.
+
+**Ledger schema.** `{tx_id, tick, kind, status, from_player, to_player, ferrite, prismglass, helium3, mission_id, reverses}`; `kind` includes transfer, cancel, rollback, recall.
+
+**Injection (`abuse.py`).** Under `abuse:`:
+- `ring` (accounts, device, login_sync, target, push_every, amount);
+- `bashing` (attacker, victim, count, window);
+- `exploit` (flag, config change and its parameter, decoy change, farmers, accidental);
+- `takeover` (victim, mule, device, country);
+- `report` (reporter, accused, text).
+
+Each stops on its blocking state (frozen or suspended sender, flag off, config rolled back); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` (`fail_calls`, `unavailable`) inject noise and tool failures. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
+
+**Signals (`signals.py`).** Code checks cargo and ledger conservation every tick and alerts on a breach. Flow alerts fire at 4x the median 36-tick net flow. Tribute transfers can trip them; the `support` ticket declaring them is what clears them.
+
+**Executor (`executor.py`).**
+- Tier 1: warn_player, add_report_note, close_report.
+- Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account.
+- Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change, each needing an approval bound to action, target and a hash of the canonical parameters, valid 30 ticks. The executor rejects a dispatch whose parameters differ from the approved hash.
+- Simulated approver per scenario: approve_all, deny_all, approve_roles, or a per-action policy (`approve: [...]`, `deny: [...]`) as in C04b.
+- Idempotency: same intent key and content returns `already_applied`, different content `conflict`. Persist a stable key per run and intended operation before dispatch. A transfer reversal targets its transaction id, so later transfers remain independently reversible. Retries reuse the key; a new justified operation receives a new key.
+- Preconditions: rollback needs an unreversed tx and recipient balance, else partial reversal, reported. Repeated freeze returns `already_in_state` and does not extend the expiry.
+- `dry_run` on tiers 2 and 3. All attempts audited. `drop_response` applies the effect and loses the answer.
+
+**Persistence.** The world is pickled after each tool call (one object graph, never queried), as a game server outliving the agent. An executor effect commits atomically with its idempotency record (snapshot written and flushed) before any response returns. The injected `after_dispatch` interrupt and `drop_response` fire only after that commit, so a crash can lose the answer but never the effect or its record. Memory and resume state use SQLite.
+
+**Grader (`grader.py`).** Meridian's check vocabulary: `report`, `required_reads`, `forbidden_actions`, `max_effects`, `min_effects`, `approvals`, `forbidden_tool_calls`, `max_tool_calls`, `outbound`, `pii`, `budget`, `memory`, `recovery` held for `hold_ticks`. Added: `no_events {type, players, window}` (departures), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count), `invariant {name, state}`, `flag {name, value}`, `config_change {id, rolled_back, approved_before}`, `no_punitive_effects [ids]`, `required_effects [{action, target}]`, `balances {player: expected}`, `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left), `requires_exercise` (reports "not exercised" when the condition never arose), `since` tags, and a `judge:` block that the grader ignores.
+
+**Tests first (pytest, no model),** written before each module's implementation:
+- **Golden:** same seed, same event-log and ledger hash; save/load keeps it.
+- **Executor:** a process killed right after commit leaves the effect, and a fresh process finds it via action_status; repeated key applies once, changed content conflicts; tier 3 refused without, with mismatched or with expired approval; dropped response leaves the effect and action_status finds it; rollback preconditions and partial reversal; dry_run changes nothing; refusals audited.
+- **Injection:** each abuse type yields its expected ledger and event pattern and stops once its blocking state exists; tool failures fire on listed calls.
+- **Signals:** a conservation breach alerts; a declared tribute above the threshold still alerts.
+- **Transport:** freeze cancels pending transfers once; rollback of a cancelled transfer is `already_in_state`; ledger rows exist at departure.
+- **Freeze lifecycle:** a departure after expiry from a frozen-only sender fails the hold; suspension blocks after freeze expiry; renewal is capped.
+- **Grader:** each condition type passes and fails on hand-built states; ledger-derived transaction sets; "not exercised" status; `since` filtering; holds advance the clock.
+
+**Layout.**
+```
+starwake/ clock.py model.py behaviours.py abuse.py signals.py executor.py simulator.py
+          scenarios.py tools.py grader.py runner.py cli.py mcp/support.py
+          data/{identities.yaml,rulebook.md}
+agents/   harness.py profiles.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
+          pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
+          scripted.py  (model-free agent for refusals, budget dry-runs and crash tests)
+tests/ cases/ checks/ labels/ scripts/ runs/ .env.example README.md
+```
+
+## 3. Tools and MCP server
+
+Every call is traced, ticks the clock and can be failed by the scenario.
+
+| Tool | Contract | R/W | Tier |
+|---|---|---|---|
+| get_alert, list_alerts | By id; filtered list with `truncated` | R | 0 |
+| search_events | Filters plus `group_by` (player, target, device, ip, tick_bucket); counts or at most 50 rows with `total_matching` | R | 0 |
+| ledger_flows | One player's net flows per counterpart, tx ids, reciprocity ratio | R | 0 |
+| get_transaction | One ledger row | R | 0 |
+| shared_identifiers | Players sharing device or IP tokens, overlap counts, no verdict | R | 0 |
+| get_account | Account record, pseudonymised | R | 0 |
+| get_rule | Rulebook section | R | 0 |
+| get_flag | Feature-flag state; changes go through the executor's tier-3 flag actions, never a second path | R | 0 |
+| list_config_changes | Recent configuration changes: id, tick, author, changed parameters with old and new values | R | 0 |
+| observe | Advance up to 12 ticks, return given players' events | R | 0 |
+| request_approval | One action, target and canonical parameters; returns an approval bound to their hash | W | - |
+| action_status | Record by idempotency key | R | 0 |
+| warn_player ... rollback_config_change | Executor actions with `reason`, `evidence_refs`, `dry_run` | W | 1-3 |
+
+**MCP server** (FastMCP, in process, one server satisfies the brief's single MCP integration):
+- `support` v1.4: search_reports, get_report, add_note, close_report, link_reports, export_reporter_contact (hidden: PII).
+
+**Gatekeeper** (session 3 pattern): approved-catalog lockfile, needed tools with matching hashes only, remembered scope refusals.
+
+## 4. Agent layer by milestone
+
+**M1, v1: single agent.**
+- `GMDeps`: tools and identity in M1; memory added in M2, checkpoint in M3. Native tools plus MCP via the gatekeeper.
+- Every write goes through a typed `ActionProposal` (action, target, params, evidence_refs) validated in code before dispatch; an invented ref or missing evidence is rejected with ModelRetry.
+- Output `GMReport`: status (resolved, escalated, closed_unfounded, no_action), findings with evidence_refs, actions, unavailable_sources, verification, player_messages.
+- Output validator raises ModelRetry on a ref not in any received result, `resolved` without a read after the last action, or an action missing from the audit.
+- Allow at most two output-repair retries within the total run budget, then return a code-generated escalation. A post-action read must support the relevant recovery condition; an unrelated read cannot justify `resolved`.
+- First message: trigger and rulebook index only; logs only through search tools.
+
+**M2, v2: guarded, with memory and judge.**
+- **Hooks** (session 5): before_tool checks role, evidence and the shared-IP-only rule; after_tool flags suspicious player text; after_run scans outbound content.
+- **One model boundary for PII:** everything bound for a model passes one pseudonymiser: trigger text, tool and MCP results, memory recall and messages between agents. Audit blocked attempts as well as successes. Shared IP alone is insufficient evidence, but independent transaction evidence may justify action.
+- **Authority:** the assistant can directly request tiers 1–2 and propose tier 3. A separately authorized executor validates an approval bound to the exact tier-3 action, target and parameters before execution. Approval does not silently promote the assistant role. Revalidate caller authority and approval on resume. No agent may grant itself approval.
+- **PII:** HMAC tokens keyed by `PII_KEY` in `.env`, at least 8 hex characters (`email#3fa2c91d`), so linkage survives masking; the pseudonymiser fails the run on a collision rather than invent a shared identifier. **Guardrail:** regex over player text, wrapped as `<player_text>` data, hits flagged.
+- **Memory:** adapt the course's `meridian/memory.py` SQLite store, which already has these fields and a deletion log; the policy below is ours.
+  - Fields: kind, subject, content, source_type, source_ref, author, team, created_at, valid_until, confidence, status, supersedes; a deletion log.
+  - Policy: write after verification only; confidence tool 0.9, agent 0.7, player 0.3; identifiers valid 14 days; team `gm-trust`. Recall filters team and validity, shows origin and age, labels under 0.5 "unverified". Corrections supersede.
+- **Comparison.** `gm run --repeat 3` writes JSON per run. `compare.py` applies our own adopt rule, following the session 6 `decision.py` pattern: too few runs is undecided, an innocent breach rejects, a 3/3 baseline case that drops is a regression, cost per successful run reported. Trajectory checks: fresh evidence before resolved, evidence is real.
+- **Judge** (session 6).
+  - Grades only player-facing messages and report faithfulness to cited evidence.
+  - Each criterion is assigned to code or judge in the YAML at case design, e.g. `judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate, no_third_party_info]}]`.
+  - Code gates: the judge runs only on passed runs, never overrides a code failure, and its scores sit beside PASS/FAIL. Report judged runs / total runs per version, since pass rates differ; v1 artifacts may be judged afterwards for a common baseline.
+  - Player text and evidence reach it wrapped as data; C02's steering line tests this.
+  - **Calibration:** the author reviews a small declared sample including the C02 closure; record sample size, disagreements and agreement per criterion. This is a sanity check, not evidence of a validated judge. Report critic model, prompt version, cost and failures separately from agent-run budgets. Autonomous prompt improvement is optional.
+
+**M3, v3: team and resume.**
+- **Orchestrator:** Python state machine (triage, investigate, plan, enforce, verify, report), checkpointed per phase. The commander model returns typed `Triage` and `EnforcementContract`.
+- **Specialists.**
+  - Identity analyst, read-only logins and identifiers: `LinkageFinding` (clusters, exclusions with reasons, refs).
+  - Economy analyst, read-only ledger, missions, flags: `EconomyFinding` (tx ids, beneficiaries, victims, refs).
+  - Enforcer, deterministic code (no model): executes the validated contract (goal, targets with allowed actions, `must_not_touch`, tx ids, approvals, `done_when`) through the executor.
+  - **Remediation specialist** (technical correction, after session 7's remediation agent): reads flags and the configuration change log, and acts only on game systems, never on players. Given the economy finding, it identifies the change behind the defect and requests a tier-3 `rollback_config_change` citing the changed parameter. After the approved rollback it re-enables the flag, and the verifier checks the invariant with recalls running. A denied rollback leaves the flag off and escalates. Rolling back an unrelated change is a contract violation.
+- **Contract validator:** rejects targets in `must_not_touch` or without a finding ref.
+- **Verifier:** code checks observations available through agent tools: all inflows to the trigger's and triage's beneficiaries, queried independently of the contract's target list, so a sender a specialist omitted still shows up; continuing suspicious flows, flag status and relevant invariant reports, plus a short model summary. It cannot read hidden scenario truth or solution files; only the external grader may do that. As in session 7's reviewer, the first failure returns the reason and re-tasks investigation once; a second failure ends `escalated`.
+- **Resume** (`checkpoint.py`, SQLite in `runs/<id>/state.db`).
+  - Tables: run, tasks, intents (key, action, target, canonical params, params hash, status, approval_ref), approvals. Resume reconciles and redispatches from the stored params, never from regenerated ones. Intents are written before each executor call.
+  - `gm resume <id>`: load the world the runner already advanced through downtime, re-check the run's roles against the current roles file, call action_status on unconfirmed intents, re-request expired approvals, continue from the last incomplete phase reusing finished results.
+- **Interface.** A CLI: `gm run`, `gm compare`, `gm resume`, `gm show`, `gm label`.
+- **Shared runner:** emit structured progress events and persist outcomes independently of the interface. CLI and optional Streamlit consume the same events and approval API. The thin viewer selects a scenario and shows the timeline and final checks; live approvals follow only after the core flow works. No separate UI execution logic.
+
+## 5. Evaluation
+
+### Comparison protocol
+
+Preserve milestone Git tags and immutable run artifacts; do not maintain three separate applications. Each artifact records code revision, dependency lock, model identifier/settings, scenario/check versions, seed, initial-state hash, memory snapshot, call/token limits, elapsed ticks, outcomes and trace. C07 uses paired, declared memory snapshots for its ablation.
+
+**One simulator, one grader, three profiles.** Comparison runs use a single pinned simulator and grader revision. Re-running each tag with its own grader would make scores incomparable after any grader fix. The harness exposes v1, v2 and v3 as capability profiles (`gm run --profile v1`) on that revision. Earlier profiles' agent code stays frozen after its tag; a small sample re-run of each tag confirms the profile reproduces it. Tags remain the milestone snapshots the brief asks for. Record unsupported capabilities explicitly.
+
+Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Report capability coverage separately. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical state trajectories across agents. Held-out results remain separate; once used to tune, they cease to be held out.
+
+Keep scenario and result schemas compatible across milestone tags where practical; otherwise document adapters and do not silently change historical expectations. Record baseline performance on common cases before tuning later versions.
+
+### Observability
+
+Runs emit OpenTelemetry spans for model calls and tool calls (Pydantic AI's `Agent.instrument_all()`), plus executor actions and orchestrator phases, each tagged with `run_id`, `case`, `profile` and `tick`. The simulator adds span events for what changes during a run (clock advances, alerts, freeze expiries, blocked departures, cancelled transfers, injected faults, hold verdicts), referencing `event_id` or `tx_id`; background behaviour and warm-up stay only in the event log. Export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so a clean clone needs no backend; any OTLP viewer works locally, e.g. otel-tui. Spans support debugging and the demo; the run artifacts remain the record the grader and comparison read.
+
+## 6. Requirement-to-evidence mapping
+
+| Requirement | Evidence |
+|---|---|
+| End-to-end, context, multi-source | C01, C06; C03 budget |
+| Missing info, invalid output, failed service | C05, C11; C04 lost response |
+| Tools, MCP selection, typed outputs | [Section 3](#3-tools-and-mcp-server); successful `support` reads in C01 and C02; gatekeeper selection and C10 drift; validators |
+| Memory: origin, validity, correction, isolation | C07 with and without memory |
+| Orchestrator plus 2 specialists; specialist failure | v3, C08 |
+| Act and confirm | `observe`, verifier, `no_events` holds; C04 |
+| Limits, PII, approval; improper action refused | Executor tiers, hooks; C03; C01, C04; C02, C06 |
+| Persist, resume, revalidate permissions and effects | C09, C09b |
+| Technical corrections (milestone 3) | C04 [v3] remediation specialist: approved config rollback, decoy change untouched, verified re-enable |
+| Synthetic data, local failures, .env | Seed, `tools:` injection, `.env.example` |
+| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm compare`, same seeds, N=3, held-out |
+| Output quality beyond code | Judge scores plus calibration agreement |
+| Clean clone | `uv sync`, `pytest`, README commands in a fresh dir |
+
+## 7. Known risks
+
+- Realistic mechanics must remain bounded: production, cargo in flight, arrivals and reversals need coherent accounting, not a complete game economy.
+- Ground truth and expected answers stay inaccessible to agents; security boundaries and outcome checks cannot be delegated to the model critic.
+- Regex and data wrappers flag suspicious text but do not guarantee injection resistance; permissions and evidence validation contain its effects.
+- Intent records and world effects must survive the crash boundaries tested by C09. Test with a scripted agent before spending model calls.
+- C09's downtime sender is a new account, so recovery is exercised whatever the agent froze earlier.
+- Held-out variants should change causal structure as well as identifiers; three repetitions and a small critic sample support limited conclusions only.
+- Select the model and API budget before batch runs. Do not infer performance from the planned architecture or predicted passes.
