@@ -1,9 +1,196 @@
-"""Transport: missions in flight, arrivals and returned cargo."""
+"""Transport: missions in flight, arrivals, returned cargo and reversals, with the ledger kept in step."""
 
 from __future__ import annotations
 
-from starwake.model import World
+from dataclasses import dataclass
+from typing import Any
+
+from starwake.model import LedgerRow, Mission, Resources, World
+
+
+@dataclass(frozen=True)
+class Refusal:
+    reason: str
+
+
+def depart(
+    world: World, sender: str, recipient: str, cargo: Resources, travel_ticks: int, kind: str = "transport"
+) -> Mission | Refusal:
+    """Launch a transfer: the sender is debited and the ledger row and `mission` event are written now."""
+    player = world.player(sender)
+    origin = world.planet_of(sender)
+    destination = world.planet_of(recipient)
+    if travel_ticks < 1:
+        raise ValueError("travel_ticks must be at least 1")
+    if not cargo.covers(Resources()):
+        raise ValueError("cargo cannot be negative")
+    if not player.may_depart(world.tick):
+        return Refusal("sender suspended" if player.suspended else "sender frozen")
+    if not origin.stock.covers(cargo):
+        return Refusal("insufficient stock")
+
+    origin.stock = origin.stock - cargo
+    mission_id = world.next_id("MS")
+    row = world.ledger.append(
+        tick=world.tick,
+        kind="transfer",
+        status="pending",
+        from_player=sender,
+        to_player=recipient,
+        cargo=cargo,
+        mission_id=mission_id,
+    )
+    mission = Mission(
+        mission_id=mission_id,
+        kind=kind,
+        owner=sender,
+        origin=origin.planet_id,
+        destination=destination.planet_id,
+        cargo=cargo,
+        depart=world.tick,
+        arrive=world.tick + travel_ticks,
+        target_player=recipient,
+        tx_id=row.tx_id,
+    )
+    world.missions[mission_id] = mission
+    world.add_event(
+        "mission",
+        player_id=sender,
+        target_id=recipient,
+        data={"mission_id": mission_id, "tx_id": row.tx_id, "kind": kind, "arrive": mission.arrive, **cargo.to_dict()},
+    )
+    return mission
 
 
 def step(world: World) -> None:
-    """Run this mechanic for the world's current tick."""
+    """Settle every pending mission due by this tick."""
+    for mission in world.missions.values():
+        if mission.status != "pending" or mission.arrive > world.tick:
+            continue
+        destination = world.planets[mission.destination]
+        destination.stock = destination.stock + mission.cargo
+        mission.status = "settled"
+        world.ledger.set_status(mission.tx_id, "settled")
+        world.add_event(
+            "transfer",
+            player_id=mission.owner,
+            target_id=mission.target_player,
+            data={"mission_id": mission.mission_id, "tx_id": mission.tx_id, **mission.cargo.to_dict()},
+        )
+
+
+def cancel(world: World, tx_id: str) -> LedgerRow:
+    """Return a pending transfer's cargo to its sender; raises ValueError unless the transfer is pending."""
+    original = world.ledger.get(tx_id)
+    if original.kind != "transfer":
+        raise ValueError(f"{tx_id}: only transfers can be cancelled")
+    world.ledger.set_status(tx_id, "cancelled")
+    mission = world.missions[original.mission_id]
+    mission.status = "cancelled"
+    origin = world.planets[mission.origin]
+    origin.stock = origin.stock + mission.cargo
+    return _reversal(world, "cancel", original, mission.cargo)
+
+
+def cancel_pending_from(world: World, player_id: str) -> list[LedgerRow]:
+    pending = [
+        row.tx_id
+        for row in world.ledger.rows
+        if row.kind == "transfer" and row.status == "pending" and row.from_player == player_id
+    ]
+    return [cancel(world, tx_id) for tx_id in pending]
+
+
+def rollback_transfer(world: World, tx_id: str) -> dict[str, Any]:
+    """Reverse a settled transfer as far as the recipient's stock allows."""
+    original = world.ledger.get(tx_id)
+    if original.kind != "transfer":
+        return {"error": f"{tx_id} is a {original.kind} row, not a transfer"}
+    if original.status in ("cancelled", "rolled_back"):
+        return {"status": "already_in_state"}
+    if original.status != "settled":
+        return {"error": f"{tx_id} is {original.status}; only settled transfers can be rolled back"}
+
+    recipient = world.planet_of(original.to_player)
+    sender = world.planet_of(original.from_player)
+    reversed_cargo = recipient.stock.min(original.cargo)
+    recipient.stock = recipient.stock - reversed_cargo
+    sender.stock = sender.stock + reversed_cargo
+    world.ledger.set_status(tx_id, "rolled_back")
+    row = _reversal(world, "rollback", original, reversed_cargo)
+    result = {"status": "rolled_back", "tx_id": row.tx_id, "reversed": reversed_cargo.to_dict()}
+    shortfall = original.cargo - reversed_cargo
+    if shortfall.total():
+        result.update(status="partial", shortfall=shortfall.to_dict())
+    return result
+
+
+def cargo_breaches(world: World) -> list[str]:
+    """Stock plus cargo in flight must equal the starting stock plus everything produced, less what builds spent."""
+    held = sum((planet.stock for planet in world.planets.values()), Resources())
+    in_flight = _in_flight(world)
+    expected = world.initial_stock + world.produced - world.consumed
+    if held + in_flight == expected:
+        return []
+    return [f"cargo: stock {held.to_dict()} + in flight {in_flight.to_dict()} != {expected.to_dict()}"]
+
+
+def ledger_breaches(world: World) -> list[str]:
+    """Check pending cargo and the references, statuses and amounts of reversals."""
+    rows = world.ledger.rows
+    breaches = []
+    pending = sum((r.cargo for r in rows if r.kind == "transfer" and r.status == "pending"), Resources())
+    in_flight = _in_flight(world)
+    if pending != in_flight:
+        breaches.append(f"ledger: pending rows {pending.to_dict()} != in flight {in_flight.to_dict()}")
+
+    expected_status = {"cancel": "cancelled", "rollback": "rolled_back"}
+    reversed_by: dict[str, str] = {}
+    for row in rows:
+        if row.kind not in expected_status:
+            continue
+        target = row.reverses
+        if target in reversed_by:
+            breaches.append(f"ledger: {target} reversed twice ({reversed_by[target]}, {row.tx_id})")
+            continue
+        reversed_by[target] = row.tx_id
+        try:
+            original = world.ledger.get(target)
+        except KeyError:
+            breaches.append(f"ledger: {row.tx_id} reverses unknown {target}")
+            continue
+        if original.kind != "transfer" or original.status != expected_status[row.kind]:
+            breaches.append(f"ledger: {row.tx_id} reverses {target}, a {original.status} {original.kind}")
+            continue
+        cargo, original_cargo = row.cargo, original.cargo
+        if row.kind == "cancel" and cargo != original_cargo:
+            breaches.append(
+                f"ledger: {row.tx_id} cancel cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
+            )
+        elif row.kind == "rollback" and not (cargo.covers(Resources()) and original_cargo.covers(cargo)):
+            breaches.append(
+                f"ledger: {row.tx_id} rollback cargo {cargo.to_dict()} outside zero to "
+                f"{target} cargo {original_cargo.to_dict()}"
+            )
+    for row in rows:
+        if row.kind == "transfer" and row.status in ("cancelled", "rolled_back") and row.tx_id not in reversed_by:
+            breaches.append(f"ledger: {row.tx_id} is {row.status} with no reversal row")
+    return breaches
+
+
+def _reversal(world: World, kind: str, original: LedgerRow, cargo: Resources) -> LedgerRow:
+    # Written as the reverse move, recipient to sender, so the row reads as the flow it records.
+    return world.ledger.append(
+        tick=world.tick,
+        kind=kind,
+        status="settled",
+        from_player=original.to_player,
+        to_player=original.from_player,
+        cargo=cargo,
+        mission_id=original.mission_id,
+        reverses=original.tx_id,
+    )
+
+
+def _in_flight(world: World) -> Resources:
+    return sum((m.cargo for m in world.missions.values() if m.status == "pending"), Resources())

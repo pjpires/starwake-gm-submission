@@ -64,6 +64,7 @@ def build_world(scenario: Scenario) -> World:
             alliance=spec.get("alliance"),
             power=int(spec.get("power", 0)),
         )
+    world.initial_stock = sum((planet.stock for planet in world.planets.values()), Resources())
     return world
 
 

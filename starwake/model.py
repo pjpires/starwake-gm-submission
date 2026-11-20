@@ -237,6 +237,7 @@ class World:
     config: dict[str, Any] = field(default_factory=dict)
     config_changes: list[ConfigChange] = field(default_factory=list)
     rules: Rules = field(default_factory=Rules)
+    initial_stock: Resources = field(default_factory=Resources)
     produced: Resources = field(default_factory=Resources)
     consumed: Resources = field(default_factory=Resources)  # spent on builds; leaves the economy
     alerts: list[Alert] = field(default_factory=list)
