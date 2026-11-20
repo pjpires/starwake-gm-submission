@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "AI game master for Starwake, a simulated space-strategy game"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyyaml>=6.0.3",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.0", "ruff>=0.6"]

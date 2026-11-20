@@ -15,9 +15,30 @@ uv run pytest
 
 CI runs lint and tests on every pull request and on `main`, and scans the full history with gitleaks.
 
+## Run the simulator
+
+The simulator loads a seeded world from YAML and runs its warm-up. Each 10-minute tick produces resources and generates seeded logins. Transport, lifecycle, scripted behavior, abuse, and signals are phase hooks for later mechanics. Run from the repo root.
+
+```sh
+uv run --locked python - <<'PY'
+from starwake.simulator import Simulator
+
+sim = Simulator.from_scenario("tests/fixtures/core.yaml")
+sim.call("probe", {}, lambda: None)
+world = sim.world
+print(world.tick, sim.clock.timestamp(world.tick))
+print(len(world.events), len(world.ledger))
+PY
+```
+
+The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3 login events and an empty ledger. Use `sim.advance(n)` to step directly without a tool call.
+
 ## Provenance
 
 Parts of the simulator adapt the course's [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows. Each adapted module is listed here.
 
 | Module | Adapted from | What was kept |
 |---|---|---|
+| `starwake/clock.py` | `meridian/clock.py` | Tick-to-timestamp clock anchored on the scenario date. |
+| `starwake/scenarios.py` | `meridian/scenarios.py` | YAML scenario dataclass loaded with `id` renamed to `scenario_id`. |
+| `starwake/simulator.py` | `meridian/simulator.py`, `meridian/tools.py` | Warm-up before the agent starts; one traced tool call advances the clock one tick. |

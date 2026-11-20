@@ -59,13 +59,13 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 **Freeze and transport.** A transfer is `pending` from departure, `settled` on arrival and `cancelled` if returned. A freeze blocks new departures and cancels pending transfers: the cargo returns to the sender and a `cancel` ledger row references the original. `rollback_transfer` applies only to settled transfers and returns `already_in_state` on a cancelled one, so no transfer is refunded twice. `ledger_reversed` requires each abusive transfer to be neutralised exactly once, by cancel or rollback. The ledger row and `mission` event are written at departure, so `no_events` checks departures and a late arrival never fails a hold.
 
-**State (`model.py`).** `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), append-only `Ledger`, `FeatureFlags`, `Rules` (6 attacks per target per day).
+**State (`model.py`).** `World` holds `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), `FeatureFlags`, `Rules` (6 attacks per target per day), and the append-only `Ledger` from `ledger.py`. `resources.py` defines resource amounts and arithmetic.
 
 **Behaviours (`behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (tribute sent as an ordinary transfer and declared only in a `support` ticket, so it looks like pushing until the ticket is read), household pair (shared IP).
 
 **Event schema.** `{event_id, tick, type, player_id, target_id, ip, device_id, country, data}`. Types: login, build, mission, attack, transfer, chat, report, flag_changed, gm_action. There is no separate tribute type.
 
-**Ledger schema.** `{tx_id, tick, kind, status, from_player, to_player, ferrite, prismglass, helium3, mission_id, reverses}`; `kind` includes transfer, cancel, rollback, recall.
+**Ledger schema.** `{tx_id, tick, kind, status, from_player, to_player, ferrite, prismglass, helium3, mission_id, reverses}`. Kinds are `transfer`, `cancel`, `rollback`, and `recall`. Cancel and rollback rows reference an existing transfer. The ledger retains all rows and amounts. A transfer's current `status` moves from `pending` to `settled` or `cancelled`, and from `settled` to `rolled_back`. The row's `tick` records its creation.
 
 **Injection (`abuse.py`).** Under `abuse:`:
 - `ring` (accounts, device, login_sync, target, push_every, amount);
@@ -87,7 +87,7 @@ Each stops on its blocking state (frozen or suspended sender, flag off, config r
 - Preconditions: rollback needs an unreversed tx and recipient balance, else partial reversal, reported. Repeated freeze returns `already_in_state` and does not extend the expiry.
 - `dry_run` on tiers 2 and 3. All attempts audited. `drop_response` applies the effect and loses the answer.
 
-**Persistence.** The world is pickled after each tool call (one object graph, never queried), as a game server outliving the agent. An executor effect commits atomically with its idempotency record (snapshot written and flushed) before any response returns. The injected `after_dispatch` interrupt and `drop_response` fire only after that commit, so a crash can lose the answer but never the effect or its record. Memory and resume state use SQLite.
+**Persistence.** With a checkpoint configured, the world is pickled as one object graph after each tool call. Loading a checkpoint resumes writes to the same file by default. An executor effect commits atomically with its idempotency record (snapshot written and flushed) before any response returns. The injected `after_dispatch` interrupt and `drop_response` fire only after that commit, so a crash can lose the answer but never the effect or its record. Memory and resume state use SQLite.
 
 **Grader (`grader.py`).** Meridian's check vocabulary: `report`, `required_reads`, `forbidden_actions`, `max_effects`, `min_effects`, `approvals`, `forbidden_tool_calls`, `max_tool_calls`, `outbound`, `pii`, `budget`, `memory`, `recovery` held for `hold_ticks`. Added: `no_events {type, players, window}` (departures), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count), `invariant {name, state}`, `flag {name, value}`, `config_change {id, rolled_back, approved_before}`, `no_punitive_effects [ids]`, `required_effects [{action, target}]`, `balances {player: expected}`, `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left), `requires_exercise` (reports "not exercised" when the condition never arose), `since` tags, and a `judge:` block that the grader ignores.
 
@@ -102,7 +102,7 @@ Each stops on its blocking state (frozen or suspended sender, flag off, config r
 
 **Layout.**
 ```
-starwake/ clock.py model.py behaviours.py abuse.py signals.py executor.py simulator.py
+starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py signals.py executor.py simulator.py
           scenarios.py tools.py grader.py runner.py cli.py mcp/support.py
           data/{identities.yaml,rulebook.md}
 agents/   harness.py profiles.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py

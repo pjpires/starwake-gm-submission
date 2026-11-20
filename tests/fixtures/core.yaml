@@ -1,0 +1,26 @@
+id: core-fixture
+title: Four players with production and logins, for simulator core tests
+seed: 7
+date: "2026-11-04"
+warmup_ticks: 12
+players:
+  - id: P-0001
+    alliance: AL-north
+    power: 1200
+    account: {email: ana@example.test, signup_ip: 203.0.113.10, devices: [DV-01], country: PT}
+    planet: {stock: {ferrite: 1000, prismglass: 500, helium3: 200}, mine_level: 3}
+  - id: P-0002
+    alliance: AL-north
+    power: 900
+    account: {email: bo@example.test, signup_ip: 203.0.113.11, devices: [DV-02, DV-03], country: ES}
+    planet: {stock: {ferrite: 800, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0003
+    alliance: null
+    power: 300
+    account: {email: cy@example.test, signup_ip: 198.51.100.7, devices: [DV-04], country: FR}
+    planet: {stock: {ferrite: 200, prismglass: 100, helium3: 50}, mine_level: 1}
+  - id: P-0004
+    alliance: AL-south
+    power: 2500
+    account: {email: di@example.test, signup_ip: 198.51.100.8, devices: [DV-05], country: DE}
+    planet: {stock: {ferrite: 3000, prismglass: 1500, helium3: 900}, mine_level: 5}
