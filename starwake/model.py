@@ -248,6 +248,7 @@ class World:
     trace: list[ToolCall] = field(default_factory=list)
     outbound: list[dict[str, Any]] = field(default_factory=list)  # player-facing messages sent by the GM
     counters: dict[str, int] = field(default_factory=dict)
+    behaviour_state: dict[str, Any] = field(default_factory=dict)  # per-archetype schedules, e.g. a trade's return leg
 
     def next_id(self, prefix: str, width: int = 6) -> str:
         self.counters[prefix] = self.counters.get(prefix, 0) + 1

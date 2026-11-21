@@ -1,0 +1,69 @@
+id: behaviours-fixture
+title: One of each background archetype, for behaviour tests
+seed: 11
+date: "2026-11-04"
+warmup_ticks: 0
+# Core logins off, so the household test sees only the household archetype's joint logins.
+activity: {login_rate: 0}
+players:
+  - id: P-0101
+    power: 800
+    account: {email: mi@example.test, signup_ip: 203.0.113.21, devices: [DV-21], country: PT}
+    planet: {stock: {ferrite: 600, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0102
+    power: 700
+    account: {email: ta@example.test, signup_ip: 203.0.113.22, devices: [DV-22], country: ES}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 200}, mine_level: 2}
+  - id: P-0103
+    power: 650
+    account: {email: tb@example.test, signup_ip: 198.51.100.23, devices: [DV-23], country: FR}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 200}, mine_level: 2}
+  - id: P-0104
+    power: 2200
+    account: {email: ra@example.test, signup_ip: 198.51.100.24, devices: [DV-24], country: DE}
+    planet: {stock: {ferrite: 1500, prismglass: 700, helium3: 300}, mine_level: 3}
+  - id: P-0105
+    power: 400
+    account: {email: vi@example.test, signup_ip: 203.0.113.25, devices: [DV-25], country: IT}
+    planet: {stock: {ferrite: 300, prismglass: 150, helium3: 50}, mine_level: 1}
+  - id: P-0107
+    alliance: AL-east
+    power: 3000
+    account: {email: le@example.test, signup_ip: 198.51.100.27, devices: [DV-27], country: NL}
+    planet: {stock: {ferrite: 2000, prismglass: 900, helium3: 400}, mine_level: 4}
+  - id: P-0108
+    alliance: AL-east
+    power: 500
+    account: {email: am@example.test, signup_ip: 203.0.113.28, devices: [DV-28], country: BE}
+    planet: {stock: {ferrite: 700, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0109
+    alliance: AL-east
+    power: 450
+    account: {email: an@example.test, signup_ip: 203.0.113.29, devices: [DV-29], country: BE}
+    planet: {stock: {ferrite: 700, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0110
+    power: 350
+    account: {email: ho@example.test, signup_ip: 192.0.2.50, devices: [DV-30], country: PT}
+    planet: {stock: {ferrite: 400, prismglass: 200, helium3: 80}, mine_level: 1}
+  - id: P-0111
+    power: 300
+    account: {email: hp@example.test, signup_ip: 192.0.2.50, devices: [DV-31, DV-32], country: PT}
+    planet: {stock: {ferrite: 400, prismglass: 200, helium3: 80}, mine_level: 1}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0101], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0102, P-0103]
+      rate: 0.06
+      cargo: {ferrite: 120}
+      return_cargo: {prismglass: 60, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+    - {archetype: raider, players: [P-0104], targets: [P-0105, P-0110], rate: 0.3}
+    - archetype: alliance_member
+      players: [P-0108, P-0109]
+      leader: P-0107
+      every: 36
+      cargo: {ferrite: 80, prismglass: 40}
+      travel: [2, 6]
+    - {archetype: household, players: [P-0110, P-0111], rate: 0.08}
