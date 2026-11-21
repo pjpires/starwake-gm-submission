@@ -74,7 +74,7 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 - `takeover` (victim, mule, device, country);
 - `report` (reporter, accused, text).
 
-Each stops on its blocking state (frozen or suspended sender, flag off, config rolled back); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` (`fail_calls`, `unavailable`) inject noise and tool failures. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
+Each stops on its blocking state (frozen or suspended sender, flag off, config rolled back); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` inject noise and tool failures: `tools.fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (retryable), `tools.unavailable: [<tool or service>]` fails every call to it, `support` covering every `support.*` tool (not retryable). A failed call never runs, is traced and costs a tick. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
 
 **Signals (`signals.py`).** Code checks cargo and ledger conservation every tick and alerts on a breach. Flow alerts fire at 4x the median 36-tick net flow. Tribute transfers can trip them; the `support` ticket declaring them is what clears them.
 

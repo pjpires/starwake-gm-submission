@@ -39,7 +39,8 @@ class Scenario:
 
 def load_scenario(path: str | Path) -> Scenario:
     path = Path(path)
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = {key: value for key, value in raw.items() if value is not None}
     data["scenario_id"] = data.pop("id")
     if "date" in data:
         data["date"] = str(data["date"])

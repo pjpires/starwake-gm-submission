@@ -41,4 +41,4 @@ Parts of the simulator adapt the course's [Meridian reference implementation](ht
 |---|---|---|
 | `starwake/clock.py` | `meridian/clock.py` | Tick-to-timestamp clock anchored on the scenario date. |
 | `starwake/scenarios.py` | `meridian/scenarios.py` | YAML scenario dataclass loaded with `id` renamed to `scenario_id`. |
-| `starwake/simulator.py` | `meridian/simulator.py`, `meridian/tools.py` | Warm-up before the agent starts; one traced tool call advances the clock one tick. |
+| `starwake/simulator.py` | `meridian/simulator.py`, `meridian/tools.py` | Warm-up before the agent starts; one traced tool call advances the clock one tick; `fail_calls` and `unavailable` tool failures. |

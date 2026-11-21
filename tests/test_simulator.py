@@ -91,6 +91,16 @@ def test_a_failing_tool_call_is_still_traced_and_ticks() -> None:
     assert sim.world.trace[-1].error == "ValueError: bad input"
 
 
+def test_blank_scenario_sections_use_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "scenario.yaml"
+    path.write_text("id: blank-sections\nwarmup_ticks: 1\nbehaviours:\nabuse:\ntools:\n", encoding="utf-8")
+
+    sim = Simulator.from_scenario(path)
+
+    assert sim.call("probe", {}, lambda: {"ok": True}) == {"ok": True}
+    assert sim.world.tick == 2
+
+
 def test_an_account_without_devices_logs_in_without_one() -> None:
     scenario = load_scenario(FIXTURE)
     scenario.players[2]["account"]["devices"] = []

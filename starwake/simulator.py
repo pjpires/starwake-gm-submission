@@ -65,6 +65,7 @@ def build_world(scenario: Scenario) -> World:
             power=int(spec.get("power", 0)),
         )
     world.initial_stock = sum((planet.stock for planet in world.planets.values()), Resources())
+    abuse.validate(world)
     return world
 
 
@@ -133,22 +134,43 @@ class Simulator:
     # Tool calls ----------------------------------------------------------
 
     def call(self, tool: str, args: dict[str, Any], fn: Callable[[], Any]) -> Any:
-        """Trace a tool call, advance one tick, and write the checkpoint if configured."""
+        """Trace a tool call, advance one tick, and write the checkpoint if configured.
+
+        The scenario's `tools:` section fails calls without running `fn`:
+        `fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (1-based, retryable);
+        `unavailable: [<tool or service>]` fails every call to that tool or every `<service>.*` tool (not retryable).
+        """
         world = self.world
         tick = world.tick
         error = None
-        try:
-            result = fn()
-        except KeyError as missing:
-            result = {"error": str(missing).strip("'\"")}
-        except Exception as failure:  # noqa: BLE001 - a failed call is still traced and still costs a tick
-            result = {"error": f"{type(failure).__name__}: {failure}"}
+        injected = self._injected_failure(tool)
+        if injected is not None:
+            result = injected
+        else:
+            try:
+                result = fn()
+            except KeyError as missing:
+                result = {"error": str(missing).strip("'\"")}
+            except Exception as failure:  # noqa: BLE001 - a failed call is still traced and still costs a tick
+                result = {"error": f"{type(failure).__name__}: {failure}"}
         if isinstance(result, dict) and isinstance(result.get("error"), str):
             error = result["error"]
         world.trace.append(ToolCall(len(world.trace) + 1, tick, tool, dict(args), result, error))
         self.advance(1)
         self.commit()
         return result
+
+    def _injected_failure(self, tool: str) -> dict[str, Any] | None:
+        tools = self.world.scenario.tools
+        unavailable = tools.get("unavailable", [])
+        service, dot, _ = tool.partition(".")
+        if tool in unavailable or (dot and service in unavailable):
+            return {"error": f"{tool} backend unavailable", "retryable": False}
+        # Counted from the trace, so the count survives a save and load with no extra state.
+        call_number = 1 + sum(1 for call in self.world.trace if call.tool == tool)
+        if call_number in tools.get("fail_calls", {}).get(tool, []):
+            return {"error": f"{tool} timed out", "retryable": True}
+        return None
 
     # Persistence ---------------------------------------------------------
 
