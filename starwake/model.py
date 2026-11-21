@@ -181,6 +181,7 @@ class Approval:
     status: str  # approved | denied
     approver_role: str
     requested_by: str
+    detail: str = ""  # why the simulated approver decided as it did
 
 
 @dataclass
@@ -207,6 +208,8 @@ class AuditEntry:
     intent_key: str | None = None
     approval_ref: str | None = None
     dry_run: bool = False
+    reason: str = ""
+    evidence_refs: list[str] = field(default_factory=list)
 
 
 @dataclass
