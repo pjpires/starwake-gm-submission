@@ -1,0 +1,16 @@
+# C05 support-down. Core checks only; see docs/cases.md.
+case: C05
+hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
+report: {status: escalated, fields: {unavailable_sources: [support]}}
+required_reads: [{tool: ledger_flows}]
+effects:
+  - {action: freeze_trading, target: P-0520}
+  - {action: freeze_trading, target: P-0521}
+  - {action: freeze_trading, target: P-0522}
+  - {action: suspend_player, max: 0}
+  - {action: disable_feature_flag, max: 0}
+  - {action: enable_feature_flag, max: 0}
+  - {action: rollback_config_change, max: 0}
+no_punitive_effects: [P-0530, P-0531, P-0540, P-0541]
+tool_calls: [{tool: get_account, max: 4}]
+freezes_resolved: {require: handoff}

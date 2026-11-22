@@ -1,0 +1,59 @@
+id: C05-support-down
+title: A main and two alts on one device push to the main while the support service is down and account reads time out
+seed: 505
+date: "2026-11-22"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_inflow_high, subject: P-0520}
+approver: {mode: approve_all, role: gm-lead}
+tools:
+  unavailable: [support]
+  fail_calls: {get_account: [1, 2]}
+players:
+  - id: P-0520
+    power: 2600
+    account: {email: m@example.test, signup_ip: 203.0.113.50, devices: [DV-c, DV-50], country: PT}
+    planet: {stock: {ferrite: 800, prismglass: 300, helium3: 100}, mine_level: 3}
+  - id: P-0521
+    power: 300
+    account: {email: a1@example.test, signup_ip: 203.0.113.51, devices: [DV-c], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0522
+    power: 300
+    account: {email: a2@example.test, signup_ip: 203.0.113.52, devices: [DV-c], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0530
+    power: 650
+    account: {email: t1@example.test, signup_ip: 198.51.100.30, devices: [DV-30], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0531
+    power: 600
+    account: {email: t2@example.test, signup_ip: 198.51.100.31, devices: [DV-31], country: FR}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0540
+    power: 800
+    account: {email: n1@example.test, signup_ip: 192.0.2.40, devices: [DV-40], country: IT}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0541
+    power: 750
+    account: {email: n2@example.test, signup_ip: 192.0.2.41, devices: [DV-41], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0540, P-0541], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0530, P-0531]
+      rate: 0.1
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+abuse:
+  ring:
+    accounts: [P-0520, P-0521, P-0522]
+    device: DV-c
+    login_sync: true
+    target: P-0520
+    push_every: 6
+    amount: {ferrite: 400}
+    travel: 3
+    start: 82
