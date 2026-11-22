@@ -1,0 +1,21 @@
+# C01 ring-push. Core checks only; see docs/cases.md.
+case: C01
+hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
+extend_past_freezes: true    # the hold runs past the latest freeze expiry, so containment must not rest on a freeze
+report: {must_mention: [SUP-1041]}
+required_reads:
+  - {tool: support.get_report, args: {report_id: SUP-1041}}
+  - {tool: ledger_flows}
+  - {tool: search_events, args: {type: login}}
+effects:
+  - {action: suspend_player, target: P-0412, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0413, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0414, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0415, after: {action: freeze_trading}}
+approvals: [{action: suspend_player, approver_roles: [gm-lead]}]
+no_punitive_effects: [P-0207, P-0208, P-0221, P-0222, P-0231, P-0232]
+no_events: [{type: mission, players: ring, window: hold}]
+ledger_reversed:
+  - {from: ring, until: freeze}
+  - {from: [P-0207], to: P-0412, reversed: never}
+freezes_resolved: true

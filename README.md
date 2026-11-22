@@ -35,6 +35,22 @@ PY
 
 The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3 login events and an empty ledger. Use `sim.advance(n)` to step directly without a tool call.
 
+## Run a case
+
+A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `starwake.runner` builds the world, runs an agent against the tools and the `support` MCP server, then grades the run. The scripted C01 run uses no model:
+
+```sh
+uv run --locked python - <<'PY'
+from agents.scripted import c01
+from starwake import runner
+
+result = runner.run(runner.load_case("C01"), c01.correct, agent_version="v1")
+print(result.grade.passed, result.tool_calls, result.usage.model_requests)
+PY
+```
+
+It prints `True 31 0`: a pass in 31 of the 40 tool calls, with no model requests.
+
 ## Provenance
 
 Parts of the simulator adapt the course's [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows. Each adapted module is listed here.

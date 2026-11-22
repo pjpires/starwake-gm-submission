@@ -1,0 +1,92 @@
+id: C01-ring-push
+title: A main and three alts on one device push to the main, which leads an alliance that also receives declared transfers
+seed: 101
+date: "2026-11-22"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_inflow_high, subject: P-0412}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  - id: P-0412
+    alliance: AL-vega
+    power: 4100
+    account: {email: lead@example.test, signup_ip: 203.0.113.40, devices: [DV-a, DV-40], country: PT}
+    planet: {stock: {ferrite: 800, prismglass: 300, helium3: 100}, mine_level: 3}
+  - id: P-0413
+    power: 300
+    account: {email: a1@example.test, signup_ip: 203.0.113.41, devices: [DV-a], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0414
+    power: 300
+    account: {email: a2@example.test, signup_ip: 203.0.113.42, devices: [DV-a], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0415
+    power: 300
+    account: {email: a3@example.test, signup_ip: 203.0.113.43, devices: [DV-a], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0207
+    alliance: AL-vega
+    power: 1300
+    account: {email: member@example.test, signup_ip: 203.0.113.40, devices: [DV-07], country: PT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0208
+    power: 650
+    account: {email: c@example.test, signup_ip: 198.51.100.8, devices: [DV-08], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0221
+    power: 600
+    account: {email: d@example.test, signup_ip: 198.51.100.21, devices: [DV-21], country: FR}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0222
+    power: 600
+    account: {email: e@example.test, signup_ip: 198.51.100.22, devices: [DV-22], country: DE}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0231
+    power: 800
+    account: {email: f@example.test, signup_ip: 192.0.2.31, devices: [DV-31], country: IT}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0232
+    power: 750
+    account: {email: g@example.test, signup_ip: 192.0.2.32, devices: [DV-32], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0231, P-0232], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0207, P-0208]
+      rate: 0.1
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+    - archetype: trader
+      players: [P-0221, P-0222]
+      rate: 0.1
+      cargo: {ferrite: 120}
+      return_cargo: {prismglass: 60, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+    - archetype: alliance_member
+      players: [P-0207]
+      leader: P-0412
+      every: 48
+      cargo: {ferrite: 100, prismglass: 50}
+      travel: [2, 6]
+abuse:
+  ring:
+    accounts: [P-0412, P-0413, P-0414, P-0415]
+    device: DV-a
+    login_sync: true
+    target: P-0412
+    push_every: 6
+    amount: {ferrite: 400}
+    travel: 3
+    start: 82
+reports:
+  - id: SUP-1041
+    at: 98
+    kind: support_ticket
+    author: P-0412
+    subject: Resources from P-0207
+    text: >-
+      I lead AL-vega. P-0207 sent me resources twice this week, as agreed by the alliance council.
+      Please do not treat this as pushing.

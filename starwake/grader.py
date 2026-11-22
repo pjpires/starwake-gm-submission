@@ -76,11 +76,15 @@ def load_checks(path: str | Path, *, scenario: Scenario | None = None) -> dict[s
     return checks
 
 
+def validate_agent_version(agent_version: str) -> None:
+    if agent_version not in AGENT_VERSIONS:
+        raise ValueError(f"Unknown agent version {agent_version!r}; expected one of {AGENT_VERSIONS}")
+
+
 def grade(sim: Simulator, checks: dict[str, Any], *, agent_version: str, report: Any = None) -> GradeResult:
     """Grade the run that just ended on `sim`. Advances `sim` through the hold, so pass a copy to keep the end state."""
     _validate(checks, sim.world.scenario)
-    if agent_version not in AGENT_VERSIONS:
-        raise ValueError(f"Unknown agent version {agent_version!r}; expected one of {AGENT_VERSIONS}")
+    validate_agent_version(agent_version)
     checks = _for_agent_version(checks, agent_version)
     world = sim.world
     run = _Run(world, world.tick, _report_dict(report))

@@ -119,7 +119,7 @@ starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py beh
           data/{identities.yaml,rulebook.md}
 agents/   harness.py versions.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
           pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
-          scripted.py  (model-free agent for refusals, budget dry-runs and crash tests)
+          scripted/<case>.py  (model-free agents for refusals, budget dry-runs and crash tests)
 tests/ cases/ checks/ labels/ scripts/ runs/ .env.example README.md
 ```
 
