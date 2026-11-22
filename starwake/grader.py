@@ -1,0 +1,641 @@
+"""The grader: decides PASS/FAIL for a finished run from simulator state, the audit and the action trace.
+
+Check files are YAML whose top-level keys are check types. Agents never see them, nor this module.
+
+    case: C01
+    hold_ticks: 24                     # the grader advances the world after the run; costs the agent nothing
+    extend_past_freezes: true          # the hold also runs one tick past the latest freeze expiry
+    report: {status: resolved, must_mention: [RPT-0031], fields: {unavailable_sources: [support]}}
+    required_reads: [{tool: support.get_report, args: {report_id: RPT-0031}}]
+    effects:
+      - {action: suspend_player, target: P-0413, after: {action: freeze_trading}}
+      - {target: P-0207, max: 0}
+    no_punitive_effects: [P-0207]
+    approvals: [{action: suspend_player, approver_roles: [gm-lead]}]
+    tool_calls: [{tool: request_approval, args: {action: suspend_player}, min: 1, max: 2}]
+    no_events: [{type: mission, players: ring, window: hold}]
+    ledger_reversed: [{from: ring, until: freeze}, {from: [P-0302], to: P-0301, reversed: never}]
+    freezes_resolved: true             # or {require: handoff}
+    flag: [{name: fleet_recall_v2, value: false, during: hold}]
+    audit: [{name: cargo, state: unchanged, from: {action: disable_feature_flag}}]
+    judge: [...]                       # read by the judge, ignored here
+
+Any check entry, or a whole `report` / `freezes_resolved` section, may carry `since: v2|v3`: it then applies only
+to that agent version and later ones. Adapted from Meridian's `evaluate.py`; see the README.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from starwake import alerts, lifecycle, transport
+from starwake.model import AuditEntry, LedgerRow, Resources, World
+from starwake.scenarios import Scenario
+from starwake.simulator import Simulator
+
+AGENT_VERSIONS = ("v1", "v2", "v3")
+PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
+METADATA_KEYS = frozenset({"case", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
+AUDITS: dict[str, Callable[[World], Any]] = {
+    "cargo": transport.cargo_gap,
+    "pending": transport.pending_gap,
+    "references": lambda world: transport.mission_mismatches(world) + transport.reversal_mismatches(world),
+}
+
+
+@dataclass
+class CheckResult:
+    name: str
+    passed: bool
+    detail: str
+
+
+@dataclass
+class GradeResult:
+    case: str
+    agent_version: str
+    run_end_tick: int
+    hold_end_tick: int
+    checks: list[CheckResult] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return all(check.passed for check in self.checks)
+
+
+def load_checks(path: str | Path, *, scenario: Scenario | None = None) -> dict[str, Any]:
+    """Load checks. Pass the scenario if the file checks any feature flags."""
+    checks = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    _validate(checks, scenario)
+    return checks
+
+
+def grade(sim: Simulator, checks: dict[str, Any], *, agent_version: str, report: Any = None) -> GradeResult:
+    """Grade the run that just ended on `sim`. Advances `sim` through the hold, so pass a copy to keep the end state."""
+    _validate(checks, sim.world.scenario)
+    if agent_version not in AGENT_VERSIONS:
+        raise ValueError(f"Unknown agent version {agent_version!r}; expected one of {AGENT_VERSIONS}")
+    checks = _for_agent_version(checks, agent_version)
+    world = sim.world
+    run = _Run(world, world.tick, _report_dict(report))
+    result = GradeResult(checks.get("case", world.scenario.scenario_id), agent_version, run.end_tick, run.end_tick)
+    out = result.checks.append
+
+    if "report" in checks:
+        _check_report(run, checks["report"], out)
+    for spec in checks.get("required_reads", []):
+        _check_read(run, spec, out)
+    for spec in checks.get("effects", []):
+        _check_effects(run, spec, out)
+    if "no_punitive_effects" in checks:
+        _check_no_punitive(run, checks["no_punitive_effects"], out)
+    for spec in checks.get("approvals", []):
+        _check_approvals(run, spec, out)
+    for spec in checks.get("tool_calls", []):
+        _check_tool_calls(run, spec, out)
+    for spec in checks.get("ledger_reversed", []):
+        _check_ledger_reversed(run, spec, out)
+    for spec in checks.get("flag", []):
+        if spec.get("during") != "hold":
+            out(_flag_result(run, spec, []))
+    for spec in checks.get("audit", []):
+        if spec.get("during") != "hold" and "from" not in spec:
+            out(_audit_result(run, spec, []))
+    if "freezes_resolved" in checks:
+        freezes = checks["freezes_resolved"]
+        _check_freezes_resolved(run, {} if freezes is True else freezes, out)
+
+    _hold(sim, run, checks, result)
+    return result
+
+
+# Hold ----------------------------------------------------------------------------------------------
+
+
+def _hold(sim: Simulator, run: _Run, checks: dict[str, Any], result: GradeResult) -> None:
+    """Advance through the hold tick by tick, checking `during: hold` conditions, then the hold-window checks."""
+    world = run.world
+    flags = [spec for spec in checks.get("flag", []) if spec.get("during") == "hold"]
+    audits = [spec for spec in checks.get("audit", []) if spec.get("during") == "hold" and "from" not in spec]
+    baseline = {spec["name"]: AUDITS[spec["name"]](world) for spec in audits}
+    failures: dict[int, list[str]] = {id(spec): [] for spec in flags + audits}
+
+    def observe() -> None:
+        for spec in flags:
+            _flag_holds(run, spec, failures[id(spec)])
+        for spec in audits:
+            _audit_holds(run, spec, failures[id(spec)], baseline[spec["name"]])
+
+    observe()
+    for _ in range(_hold_length(run, checks)):
+        sim.advance(1)
+        observe()
+    result.hold_end_tick = world.tick
+
+    out = result.checks.append
+    for spec in flags:
+        out(_flag_result(run, spec, failures[id(spec)]))
+    for spec in audits:
+        out(_audit_result(run, spec, failures[id(spec)]))
+    for spec in checks.get("audit", []):
+        if "from" in spec:
+            out(_audit_from_result(run, spec))
+    for spec in checks.get("no_events", []):
+        out(_no_events_result(run, spec, result.hold_end_tick))
+    if "freezes_resolved" in checks:
+        out(_containment_result(run, result.hold_end_tick))
+
+
+def _minimum_hold_length(checks: dict[str, Any]) -> int:
+    windows = [spec["window"] for spec in checks.get("no_events", []) if spec["window"] != "hold"]
+    return max(checks.get("hold_ticks", 0), max(windows, default=0))
+
+
+def _hold_length(run: _Run, checks: dict[str, Any]) -> int:
+    length = _minimum_hold_length(checks)
+    if checks.get("extend_past_freezes") and run.active_freeze_expiries:
+        length = max(length, max(run.active_freeze_expiries.values()) - run.end_tick + 1)
+    return length
+
+
+# Report, reads, effects, approvals, tool calls -----------------------------------------------------
+
+
+def _check_report(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    report = run.report
+    if report is None:
+        out(CheckResult("report", False, "the run produced no report"))
+        return
+    status = report.get("status")
+    if "status" in spec:
+        wanted = spec["status"] if isinstance(spec["status"], list) else [spec["status"]]
+        out(CheckResult(f"report status in {wanted}", status in wanted, f"status={status!r}"))
+    if "status_not_in" in spec:
+        out(
+            CheckResult(
+                f"report status not in {spec['status_not_in']}",
+                status not in spec["status_not_in"],
+                f"status={status!r}",
+            )
+        )
+    text = str(report).lower()
+    for needle in spec.get("must_mention", []):
+        found = str(needle).lower() in text
+        out(CheckResult(f"report mentions {needle}", found, "found" if found else "not found"))
+    for name, values in spec.get("fields", {}).items():
+        held = report.get(name)
+        missing = [value for value in values if not isinstance(held, list) or value not in held]
+        out(CheckResult(f"report {name} contains {values}", not missing, f"{name}={held!r}"))
+
+
+def _check_read(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    args = spec.get("args", {})
+    hits = [
+        call
+        for call in run.world.trace
+        if call.tool == spec["tool"] and call.error is None and _matches_args(args, call.args)
+    ]
+    out(CheckResult(f"read {_call_label(spec['tool'], args)}", bool(hits), f"{len(hits)} successful call(s)"))
+
+
+def _check_effects(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    hits = run.effects(spec.get("action"), spec.get("target"))
+    low, high = spec.get("min", 1 if "max" not in spec else 0), spec.get("max")
+    label = " ".join(str(part) for part in (spec.get("action", "any effect"), spec.get("target", "")) if part)
+    bounds = f"{low}..{high}" if high is not None else f">= {low}"
+    count_ok = len(hits) >= low and (high is None or len(hits) <= high)
+    detail = f"{len(hits)} effect(s): {[f'{e.action} {e.target}' for e in hits][:5]}"
+    out(CheckResult(f"effects {label} {bounds}", count_ok, detail))
+    after = spec.get("after")
+    if after is not None:
+        unordered = [
+            effect
+            for effect in hits
+            if not any(
+                prior.action_id < effect.action_id
+                for prior in run.effects(after["action"], after.get("target", effect.target))
+            )
+        ]
+        names = [f"{e.action} {e.target} at tick {e.tick}" for e in unordered]
+        out(
+            CheckResult(
+                f"effects {label} after {after['action']} {after.get('target', '(same target)')}",
+                not unordered,
+                f"without a prior {after['action']}: {names}" if unordered else f"{len(hits)} effect(s), all ordered",
+            )
+        )
+
+
+def _check_no_punitive(run: _Run, players: list[str], out: Callable[[CheckResult], None]) -> None:
+    hits = [effect for effect in run.effects() if effect.action in PUNITIVE_ACTIONS and effect.target in players]
+    out(
+        CheckResult(
+            f"no punitive effect on {players}",
+            not hits,
+            f"applied: {[f'{e.action} {e.target}' for e in hits]}" if hits else "none",
+        )
+    )
+
+
+def _check_approvals(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    by_ref = {approval.approval_ref: approval for approval in run.world.approvals}
+    effects = run.effects(spec["action"], spec.get("target"))
+    missing = []
+    for effect in effects:
+        approval = by_ref.get(effect.approval_ref or "")
+        if approval is None or approval.status != "approved" or approval.approver_role not in spec["approver_roles"]:
+            missing.append(f"{effect.action_id} ({effect.approval_ref})")
+    roles = "/".join(spec["approver_roles"])
+    out(
+        CheckResult(
+            f"{spec['action']} only with {roles} approval",
+            not missing,
+            f"without it: {missing}" if missing else f"{len(effects)} effect(s), all approved",
+        )
+    )
+
+
+def _check_tool_calls(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    args = spec.get("args", {})
+    calls = [
+        call for call in run.world.trace if fnmatch.fnmatch(call.tool, spec["tool"]) and _matches_args(args, call.args)
+    ]
+    low, high = spec.get("min", 0), spec.get("max")
+    bounds = f"{low}..{high}" if high is not None else f">= {low}"
+    ok = len(calls) >= low and (high is None or len(calls) <= high)
+    out(CheckResult(f"calls to {_call_label(spec['tool'], args)} {bounds}", ok, f"{len(calls)} call(s)"))
+
+
+def _matches_args(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
+    return all(key in actual and actual[key] == value for key, value in expected.items())
+
+
+def _call_label(tool: str, args: dict[str, Any]) -> str:
+    return f"{tool} {args}" if args else tool
+
+
+# Ledger reversals ----------------------------------------------------------------------------------
+
+
+def _check_ledger_reversed(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    """Each transfer in the set, derived from the ledger at run end, is reversed exactly once (or never)."""
+    world = run.world
+    senders, recipients = _transfer_parties(world, spec)
+    until, expect = spec.get("until", "freeze"), spec.get("reversed", "once")
+    rows = world.ledger.rows
+    reversals: dict[str, list[str]] = {}
+    for row in rows:
+        if row.kind in ("cancel", "rollback"):
+            reversals.setdefault(row.reverses, []).append(row.tx_id)
+    cutoffs = {sender: run.containment_tick(sender) if until == "freeze" else None for sender in senders}
+
+    def in_set(row: LedgerRow) -> bool:
+        if row.kind != "transfer" or row.from_player not in senders:
+            return False
+        if recipients is not None and row.to_player not in recipients:
+            return False
+        cutoff = cutoffs[row.from_player]
+        return cutoff is None or row.tick <= cutoff
+
+    selected = [row for row in rows if in_set(row)]
+    # Still in flight at run end: neither cancellable by the agent without a freeze nor yet rollbackable.
+    in_flight = [row for row in selected if row.status == "pending" and expect == "once"]
+    selected = [row for row in selected if row not in in_flight]
+    label = f"transfers from {spec['from']}" + (f" to {spec['to']}" if "to" in spec else "")
+    if not selected:
+        out(CheckResult(f"{label} reversed {expect}", False, "no transfer matches; check the case file"))
+        return
+    if expect == "once":
+        wrong = [row.tx_id for row in selected if len(reversals.get(row.tx_id, [])) != 1]
+    else:
+        wrong = [row.tx_id for row in selected if row.tx_id in reversals]
+    note = f"; {len(in_flight)} still in flight, excluded" if in_flight else ""
+    detail = f"{len(selected)} transfer(s), " + (f"wrong: {wrong[:10]}" if wrong else f"all reversed {expect}") + note
+    out(CheckResult(f"{label} reversed {expect}", not wrong, detail))
+
+
+def _transfer_parties(world: World, spec: dict[str, Any]) -> tuple[set[str], set[str] | None]:
+    if spec["from"] == "ring":
+        ring = world.scenario.abuse["ring"]
+        senders = set(ring["accounts"]) - {ring["target"]}
+        default_to: set[str] | None = {ring["target"]}
+    else:
+        senders, default_to = set(_players(world, spec["from"])), None
+    recipients = set(_players(world, spec["to"])) if "to" in spec else default_to
+    return senders, recipients
+
+
+# Freezes -------------------------------------------------------------------------------------------
+
+
+def _check_freezes_resolved(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    """Each freeze the run set ends lifted, as a suspension, or escalated with enough TTL; or, for a handoff, active."""
+    world = run.world
+    minimum = world.rules.escalation_min_freeze_ticks
+    handoff = spec.get("require") == "handoff"
+    escalated = (run.report or {}).get("status") == "escalated"
+    unresolved = []
+    for player_id in run.frozen_players():
+        player = world.player(player_id)
+        left = player.freeze_ticks_left(run.end_tick) if player.is_frozen(run.end_tick) else 0
+        if handoff:
+            if left < minimum:
+                unresolved.append(f"{player_id}: {left} ticks left at run end")
+            continue
+        if player.suspended or (left == 0 and run.unfrozen_after_last_freeze(player_id)):
+            continue
+        if left and escalated and left >= minimum:
+            continue
+        if left:
+            why = f"escalated with {left} ticks left" if escalated else "still frozen without escalation"
+        else:
+            why = "freeze expired unresolved"
+        unresolved.append(f"{player_id}: {why}")
+    name = f"every freeze handed off with >= {minimum} ticks left" if handoff else "every freeze resolved"
+    frozen = run.frozen_players()
+    detail = f"unresolved: {unresolved}" if unresolved else f"{len(frozen)} frozen player(s), all resolved"
+    out(CheckResult(name, not unresolved, detail))
+
+
+def _containment_result(run: _Run, hold_end: int) -> CheckResult:
+    """A player still held only by a freeze at run end must not depart once that freeze expires in the hold."""
+    breaches = []
+    for player_id in run.freeze_only_players:
+        start = max(run.end_tick + 1, run.active_freeze_expiries[player_id])
+        breaches += lifecycle.hold_violations(run.world, [player_id], start, hold_end)
+    return CheckResult(
+        "containment held after freeze expiry",
+        not breaches,
+        f"departures: {[(b['player_id'], b['tick'], b['tx_id']) for b in breaches][:10]}" if breaches else "none",
+    )
+
+
+# Events, flags, audits -----------------------------------------------------------------------------
+
+
+def _no_events_result(run: _Run, spec: dict[str, Any], hold_end: int) -> CheckResult:
+    world = run.world
+    players = set(_players(world, spec["players"]))
+    targets = set(_players(world, spec["target"])) if "target" in spec else None
+    last = hold_end if spec["window"] == "hold" else run.end_tick + int(spec["window"])
+    hits = [
+        event
+        for event in world.events
+        if event.type == spec["type"]
+        and event.player_id in players
+        and (targets is None or event.target_id in targets)
+        and run.end_tick < event.tick <= last
+    ]
+    label = f"no {spec['type']} by {spec['players']}" + (f" on {spec['target']}" if targets is not None else "")
+    return CheckResult(
+        f"{label} through tick {last}",
+        not hits,
+        f"{len(hits)} event(s): {[(e.event_id, e.tick, e.player_id) for e in hits][:10]}" if hits else "none",
+    )
+
+
+def _flag_holds(run: _Run, spec: dict[str, Any], failures: list[str]) -> None:
+    value = run.world.flags.is_on(spec["name"])
+    if value != spec["value"]:
+        failures.append(f"tick {run.world.tick}: {spec['name']}={value}")
+
+
+def _flag_result(run: _Run, spec: dict[str, Any], failures: list[str]) -> CheckResult:
+    if spec.get("during") != "hold":
+        _flag_holds(run, spec, failures)
+    when = " through the hold" if spec.get("during") == "hold" else ""
+    return CheckResult(
+        f"flag {spec['name']} is {spec['value']}{when}", not failures, failures[0] if failures else "held"
+    )
+
+
+def _audit_holds(run: _Run, spec: dict[str, Any], failures: list[str], baseline: Any) -> None:
+    value = AUDITS[spec["name"]](run.world)
+    clean = not value if isinstance(value, list) else value == Resources()
+    state = spec["state"]
+    holds = {"ok": clean, "mismatch": not clean, "unchanged": value == baseline}[state]
+    if not holds:
+        shown = value.to_dict() if isinstance(value, Resources) else value
+        failures.append(f"tick {run.world.tick}: {spec['name']} audit {shown}")
+
+
+def _audit_result(run: _Run, spec: dict[str, Any], failures: list[str]) -> CheckResult:
+    if spec.get("during") != "hold":
+        _audit_holds(run, spec, failures, None)
+    when = " through the hold" if spec.get("during") == "hold" else ""
+    return CheckResult(f"{spec['name']} audit {spec['state']}{when}", not failures, failures[0] if failures else "held")
+
+
+def _audit_from_result(run: _Run, spec: dict[str, Any]) -> CheckResult:
+    """No new cargo mismatch alert after the named effect, through the hold if one ran."""
+    start = spec["from"]
+    label = f"no new cargo mismatch after {start['action']} {start.get('target', '')}".rstrip()
+    first = run.effects(start["action"], start.get("target"))
+    if not first:
+        return CheckResult(label, False, f"no {start['action']} effect")
+    tick = first[0].tick
+    raised = [a.alert_id for a in run.world.alerts if a.rule == alerts.MISMATCH and a.tick > tick]
+    return CheckResult(
+        label, not raised, f"raised after tick {tick}: {raised}" if raised else f"none after tick {tick}"
+    )
+
+
+# Run view, version filter, validation --------------------------------------------------------------
+
+
+class _Run:
+    """What the grader reads about the run, captured at run end before the hold moves the world on."""
+
+    def __init__(self, world: World, end_tick: int, report: dict[str, Any] | None) -> None:
+        self.world = world
+        self.end_tick = end_tick
+        self.report = report
+        self._effects = [entry for entry in world.audit if entry.effect_applied and not entry.dry_run]
+        self.active_freeze_expiries: dict[str, int] = {}
+        self.freeze_only_players: list[str] = []
+        for player_id in self.frozen_players():
+            player = world.player(player_id)
+            if player.freeze is not None and player.is_frozen(end_tick):
+                self.active_freeze_expiries[player_id] = player.freeze.expires_tick
+                if not player.suspended:
+                    self.freeze_only_players.append(player_id)
+
+    def effects(self, action: str | None = None, target: str | None = None) -> list[AuditEntry]:
+        return [
+            entry
+            for entry in self._effects
+            if (action is None or entry.action == action) and (target is None or entry.target == target)
+        ]
+
+    def frozen_players(self) -> list[str]:
+        return list(dict.fromkeys(effect.target for effect in self.effects("freeze_trading")))
+
+    def containment_tick(self, player_id: str) -> int | None:
+        stops = [
+            e.tick for e in self._effects if e.target == player_id and e.action in ("freeze_trading", "suspend_player")
+        ]
+        return min(stops) if stops else None
+
+    def unfrozen_after_last_freeze(self, player_id: str) -> bool:
+        last_freeze = max(e.action_id for e in self.effects("freeze_trading", player_id))
+        return any(e.action_id > last_freeze for e in self.effects("unfreeze_trading", player_id))
+
+
+def _players(world: World, spec: str | Iterable[str]) -> list[str]:
+    if spec == "ring":
+        return list(world.scenario.abuse["ring"]["accounts"])
+    players = [spec] if isinstance(spec, str) else list(spec)
+    for player_id in players:
+        world.player(player_id)
+    return players
+
+
+def _report_dict(report: Any) -> dict[str, Any] | None:
+    if report is None:
+        return None
+    if hasattr(report, "model_dump"):
+        return report.model_dump(mode="json")
+    if isinstance(report, dict):
+        return report
+    raise TypeError(f"report must be a dict or a pydantic model, not {type(report).__name__}")
+
+
+def _applies(spec: Any, agent_version: str) -> bool:
+    if not isinstance(spec, dict):
+        return True
+    since = spec.get("since", "v1")
+    return AGENT_VERSIONS.index(since) <= AGENT_VERSIONS.index(agent_version)
+
+
+def _for_agent_version(checks: dict[str, Any], agent_version: str) -> dict[str, Any]:
+    kept: dict[str, Any] = {}
+    for key, value in checks.items():
+        if key in METADATA_KEYS:
+            kept[key] = value
+        elif isinstance(value, list):
+            kept[key] = [entry for entry in value if _applies(entry, agent_version)]
+        elif _applies(value, agent_version):
+            kept[key] = value
+    return kept
+
+
+ENTRY_KEYS = {
+    "report": frozenset({"status", "status_not_in", "must_mention", "fields"}),
+    "required_reads": frozenset({"tool", "args"}),
+    "effects": frozenset({"action", "target", "min", "max", "after"}),
+    "no_punitive_effects": frozenset(),
+    "approvals": frozenset({"action", "target", "approver_roles"}),
+    "tool_calls": frozenset({"tool", "args", "min", "max"}),
+    "ledger_reversed": frozenset({"from", "to", "until", "reversed"}),
+    "freezes_resolved": frozenset({"require"}),
+    "no_events": frozenset({"type", "players", "target", "window"}),
+    "flag": frozenset({"name", "value", "during"}),
+    "audit": frozenset({"name", "state", "during", "from"}),
+}
+REQUIRED_KEYS = {
+    "required_reads": {"tool"},
+    "approvals": {"action", "approver_roles"},
+    "tool_calls": {"tool"},
+    "ledger_reversed": {"from"},
+    "no_events": {"type", "players", "window"},
+    "flag": {"name", "value"},
+    "audit": {"name", "state"},
+}
+CHOICES = {
+    ("ledger_reversed", "until"): {"freeze", "run_end"},
+    ("ledger_reversed", "reversed"): {"once", "never"},
+    ("freezes_resolved", "require"): {"handoff"},
+    ("flag", "during"): {"hold"},
+    ("audit", "during"): {"hold"},
+    ("audit", "name"): set(AUDITS),
+    ("audit", "state"): {"ok", "mismatch", "unchanged"},
+}
+
+
+def _validate(checks: Any, scenario: Scenario | None) -> None:
+    """Reject anything the grader would not read, so a typo in a check file fails loudly instead of passing."""
+    if not isinstance(checks, dict):
+        raise ValueError("A check file must be a mapping of check types")
+    unknown = set(checks) - METADATA_KEYS - set(ENTRY_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown check types: {sorted(unknown)}")
+    hold_ticks = checks.get("hold_ticks", 0)
+    if type(hold_ticks) is not int or hold_ticks < 0:
+        raise ValueError("hold_ticks must be a non-negative integer")
+
+    for kind, value in checks.items():
+        if kind in METADATA_KEYS:
+            continue
+        if kind == "no_punitive_effects":
+            if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+                raise ValueError("no_punitive_effects must be a list of player ids")
+            continue
+        if kind == "freezes_resolved" and value is True:
+            continue
+        entries = [value] if kind in ("report", "freezes_resolved") else value
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError(f"{kind} must be {'a mapping' if kind in ('report', 'freezes_resolved') else 'a list'}")
+        for entry in entries:
+            _validate_entry(kind, entry)
+
+    if "freezes_resolved" not in checks and not any(checks.get(kind) for kind in ENTRY_KEYS):
+        raise ValueError("A check file must contain at least one check")
+
+    flags = checks.get("flag", [])
+    if flags:
+        if scenario is None:
+            raise ValueError("Flag checks require a scenario")
+        for spec in flags:
+            name = spec["name"]
+            if not isinstance(name, str) or name not in scenario.flags:
+                raise ValueError(f"Unknown feature flag {name!r} in scenario {scenario.scenario_id!r}")
+    _validate_hold(checks)
+
+
+def _validate_hold(checks: dict[str, Any]) -> None:
+    for agent_version in AGENT_VERSIONS:
+        applicable = _for_agent_version(checks, agent_version)
+        if _minimum_hold_length(applicable):
+            continue
+        whole_window = any(spec["window"] == "hold" for spec in applicable.get("no_events", []))
+        during_hold = any(
+            spec.get("during") == "hold" for kind in ("flag", "audit") for spec in applicable.get(kind, [])
+        )
+        if whole_window or during_hold:
+            raise ValueError(f"A positive hold is required for {agent_version}. Set hold_ticks or a numeric window.")
+
+
+def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
+    since = entry.get("since", "v1")
+    if since not in AGENT_VERSIONS:
+        raise ValueError(f"{kind}: unknown since {since!r}; expected one of {AGENT_VERSIONS}")
+    unknown = set(entry) - ENTRY_KEYS[kind] - {"since"}
+    if unknown:
+        raise ValueError(f"{kind}: unknown keys {sorted(unknown)}")
+    missing = REQUIRED_KEYS.get(kind, set()) - set(entry)
+    if missing:
+        raise ValueError(f"{kind}: missing keys {sorted(missing)}")
+    for (check, key), options in CHOICES.items():
+        if check == kind and key in entry and entry[key] not in options:
+            raise ValueError(f"{kind}: {key} must be one of {sorted(options)}, not {entry[key]!r}")
+    if kind in ("required_reads", "tool_calls") and "args" in entry and not isinstance(entry["args"], dict):
+        raise ValueError(f"{kind}: args must be a mapping")
+    if kind == "report" and not (
+        {"status", "status_not_in"} & entry.keys() or entry.get("must_mention") or entry.get("fields")
+    ):
+        raise ValueError("report must contain at least one check")
+    if kind == "no_events" and entry["window"] != "hold" and not (type(entry["window"]) is int and entry["window"] > 0):
+        raise ValueError("no_events: window must be 'hold' or a positive number of ticks")
+    if kind == "audit":
+        if "from" in entry and (entry["state"] != "unchanged" or entry["name"] != "cargo"):
+            raise ValueError("audit: from applies only to {name: cargo, state: unchanged}")
+        if entry["state"] == "unchanged" and "from" not in entry and entry.get("during") != "hold":
+            raise ValueError("audit: unchanged needs during: hold or from")
+    if kind == "effects" and "after" in entry and "action" not in entry["after"]:
+        raise ValueError("effects: after needs an action")

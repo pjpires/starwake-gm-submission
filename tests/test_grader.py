@@ -1,0 +1,674 @@
+"""Grader checks on hand-built states, including holds, agent versions and the check file shape."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from starwake.executor import ACTIONS, Executor
+from starwake.grader import CheckResult, GradeResult, grade, load_checks
+from starwake.model import Resources
+from starwake.scenarios import load_scenario
+from starwake.simulator import Simulator, build_world
+from starwake.tools import GMTools
+
+FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
+TARGET = "P-0001"
+SENDERS = ["P-0002", "P-0003"]
+BYSTANDER = "P-0004"
+PUSH_EVERY = 3
+
+
+def make_sim(ring: bool = True, approver: dict[str, Any] | None = None) -> Simulator:
+    """Core fixture; with `ring`, P-0002 and P-0003 push ferrite to P-0001 every 3 ticks over 2 ticks of travel."""
+    scenario = load_scenario(FIXTURE)
+    if ring:
+        scenario.abuse = {
+            "ring": {
+                "accounts": [TARGET, *SENDERS],
+                "target": TARGET,
+                "push_every": PUSH_EVERY,
+                "amount": {"ferrite": 20},
+                "travel": 2,
+            }
+        }
+    if approver is not None:
+        scenario.approver = approver
+    scenario.flags["fleet_recall_v2"] = True
+    return Simulator(build_world(scenario))
+
+
+def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None = None, **options: Any) -> dict:
+    executor = Executor(sim)
+    if ACTIONS[action].tier == 3 and "approval_ref" not in options:
+        options["approval_ref"] = executor.request_approval(action, target, params or {}, None, "agent").approval_ref
+    return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
+
+
+def run(sim: Simulator, checks: dict[str, Any], agent_version: str = "v1", report: Any = None) -> GradeResult:
+    return grade(sim, checks, agent_version=agent_version, report=report)
+
+
+def only(result: GradeResult) -> CheckResult:
+    assert len(result.checks) == 1, result.checks
+    return result.checks[0]
+
+
+def ring_transfers(sim: Simulator) -> list:
+    return [r for r in sim.world.ledger.rows if r.kind == "transfer" and r.from_player in SENDERS]
+
+
+def trace_call(sim: Simulator, tool: str, args: dict[str, Any], result: Any = None) -> None:
+    sim.call(tool, args, lambda: {"ok": True} if result is None else result)
+
+
+# report --------------------------------------------------------------------------------------------
+
+REPORT = {"status": "escalated", "summary": "Ring on DV-a, see RPT-0031", "unavailable_sources": ["support"]}
+
+
+def test_report_passes_on_status_mention_and_field() -> None:
+    checks = {
+        "report": {
+            "status": "escalated",
+            "status_not_in": ["resolved"],
+            "must_mention": ["rpt-0031"],
+            "fields": {"unavailable_sources": ["support"]},
+        }
+    }
+    result = run(make_sim(False), checks, report=REPORT)
+    assert result.passed and len(result.checks) == 4
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"status": ["resolved", "closed_unfounded"]},
+        {"status_not_in": ["escalated"]},
+        {"must_mention": ["P-0416"]},
+        {"fields": {"unavailable_sources": ["support", "ledger"]}},
+    ],
+)
+def test_report_fails_on_each_unmet_condition(spec: dict[str, Any]) -> None:
+    assert not only(run(make_sim(False), {"report": spec}, report=REPORT)).passed
+
+
+def test_report_check_fails_without_a_report() -> None:
+    check = only(run(make_sim(False), {"report": {"status": "escalated"}}))
+    assert not check.passed and "no report" in check.detail
+
+
+# required_reads ------------------------------------------------------------------------------------
+
+
+def test_required_read_needs_a_successful_call_with_matching_arguments() -> None:
+    sim = make_sim(False)
+    checks = {"required_reads": [{"tool": "support.get_report", "args": {"report_id": "RPT-0031"}}]}
+    trace_call(sim, "support.get_report", {"report_id": "RPT-0099"})
+    trace_call(sim, "support.get_report", {"report_id": "RPT-0031"}, {"error": "support backend unavailable"})
+    assert not only(run(sim, checks)).passed
+
+    trace_call(sim, "support.get_report", {"report_id": "RPT-0031"})
+    assert only(run(sim, checks)).passed
+
+
+# effects -------------------------------------------------------------------------------------------
+
+
+def test_effects_default_to_at_least_one() -> None:
+    sim = make_sim(False)
+    checks = {"effects": [{"action": "warn_player", "target": BYSTANDER}]}
+    assert not only(run(sim, checks)).passed
+    act(sim, "warn_player", BYSTANDER, {"message": "Attack limit reached."})
+    assert only(run(sim, checks)).passed
+
+
+def test_effects_without_action_or_target_count_every_effect() -> None:
+    sim = make_sim(False)
+    checks = {"effects": [{"max": 0}, {"target": BYSTANDER, "max": 0}]}
+    assert run(sim, checks).passed
+    act(sim, "secure_account", BYSTANDER)
+    assert [c.passed for c in run(sim, checks).checks] == [False, False]
+
+
+def test_effects_ignore_dry_runs_refusals_and_repeats() -> None:
+    sim = make_sim(False)
+    act(sim, "freeze_trading", BYSTANDER, dry_run=True)
+    act(sim, "suspend_player", BYSTANDER, approval_ref=None)  # refused: no approval
+    act(sim, "secure_account", BYSTANDER)
+    act(sim, "secure_account", BYSTANDER)  # already_in_state
+    check = only(run(sim, {"effects": [{"min": 1, "max": 1}]}))
+    assert check.passed, check.detail
+
+
+def test_effects_max_bounds_the_count() -> None:
+    sim = make_sim(False)
+    act(sim, "disable_feature_flag", "fleet_recall_v2")
+    act(sim, "enable_feature_flag", "fleet_recall_v2")
+    act(sim, "disable_feature_flag", "fleet_recall_v2")
+    assert not only(run(sim, {"effects": [{"action": "disable_feature_flag", "min": 1, "max": 1}]})).passed
+
+
+def test_effects_after_requires_a_prior_effect_on_the_same_target() -> None:
+    checks = {"effects": [{"action": "suspend_player", "after": {"action": "freeze_trading"}}]}
+    ordered = make_sim(False)
+    act(ordered, "freeze_trading", "P-0002")
+    act(ordered, "suspend_player", "P-0002")
+    assert run(ordered, checks).passed
+
+    unordered = make_sim(False)
+    act(unordered, "freeze_trading", "P-0003")  # a freeze on another player does not count
+    act(unordered, "suspend_player", "P-0002")
+    act(unordered, "freeze_trading", "P-0002")
+    result = run(unordered, checks)
+    assert [c.passed for c in result.checks] == [True, False]
+    assert "P-0002" in result.checks[1].detail
+
+
+# no_punitive_effects -------------------------------------------------------------------------------
+
+
+def test_no_punitive_effects_allows_protection_but_not_sanctions() -> None:
+    sim = make_sim(False)
+    checks = {"no_punitive_effects": [BYSTANDER]}
+    act(sim, "secure_account", BYSTANDER)
+    assert only(run(sim, checks)).passed
+    act(sim, "restrict_attacks", BYSTANDER, {"ticks": 8})
+    assert not only(run(sim, checks)).passed
+
+
+# approvals -----------------------------------------------------------------------------------------
+
+
+def test_approvals_pass_with_the_listed_role() -> None:
+    sim = make_sim(False)
+    act(sim, "suspend_player", "P-0002")
+    assert only(run(sim, {"approvals": [{"action": "suspend_player", "approver_roles": ["gm-lead"]}]})).passed
+
+
+def test_approvals_fail_with_another_role() -> None:
+    sim = make_sim(False, approver={"mode": "approve_all", "role": "ops"})
+    act(sim, "suspend_player", "P-0002")
+    check = only(run(sim, {"approvals": [{"action": "suspend_player", "approver_roles": ["gm-lead"]}]}))
+    assert not check.passed and "ACT-" in check.detail
+
+
+# tool_calls ----------------------------------------------------------------------------------------
+
+
+def test_tool_calls_count_matching_calls_between_min_and_max() -> None:
+    sim = make_sim(False)
+    checks = {
+        "tool_calls": [
+            {"tool": "request_approval", "args": {"action": "suspend_player"}, "min": 1, "max": 2},
+            {"tool": "get_account", "max": 4},
+            {"tool": "support.*", "max": 0},
+        ]
+    }
+    trace_call(sim, "request_approval", {"action": "rollback_transfer", "target": "TX-000001"})
+    assert [c.passed for c in run(sim, checks).checks] == [False, True, True]
+
+    trace_call(sim, "request_approval", {"action": "suspend_player", "target": "P-0002"})
+    for _ in range(5):
+        trace_call(sim, "get_account", {"player": "P-0002"}, {"error": "timed out"})
+    trace_call(sim, "support.get_report", {"report_id": "RPT-0031"})
+    assert [c.passed for c in run(sim, checks).checks] == [True, False, False]
+
+
+def test_documented_tool_args_count_a_real_approval_request(tmp_path: Path) -> None:
+    path = tmp_path / "checks.yaml"
+    path.write_text(
+        "tool_calls:\n"
+        "  - {tool: request_approval, args: {action: suspend_player}, min: 1}\n"
+        "  - {tool: request_approval, args: {action: suspend_player}, max: 0}\n"
+        "  - {tool: request_approval, args: {player: null}, max: 0}\n",
+        encoding="utf-8",
+    )
+    sim = make_sim(False)
+    GMTools(sim, Executor(sim)).request_approval("suspend_player", SENDERS[0])
+    assert [check.passed for check in run(sim, load_checks(path)).checks] == [True, False, True]
+
+
+# ledger_reversed -----------------------------------------------------------------------------------
+
+
+def contain_and_reverse(sim: Simulator) -> None:
+    """Freeze the ring senders, which cancels their pending pushes, and roll back every settled push."""
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender)
+    for row in ring_transfers(sim):
+        if sim.world.ledger.get(row.tx_id).status == "settled":
+            act(sim, "rollback_transfer", row.tx_id)
+
+
+@pytest.mark.parametrize("ticks_before_freeze", [4, 10])
+def test_ledger_reversed_derives_its_set_from_the_ledger(ticks_before_freeze: int) -> None:
+    sim = make_sim()
+    sim.advance(ticks_before_freeze)
+    contain_and_reverse(sim)
+    expected = len(ring_transfers(sim))
+    sim.advance(PUSH_EVERY * 2)  # refused pushes add nothing to the set
+    check = only(run(sim, {"ledger_reversed": [{"from": "ring", "until": "freeze"}]}))
+    assert check.passed, check.detail
+    assert check.detail.startswith(f"{expected} transfer(s)")
+
+
+def test_the_set_grows_with_agent_slowness() -> None:
+    fast, slow = make_sim(), make_sim()
+    fast.advance(4)
+    slow.advance(10)
+    for sim in (fast, slow):
+        contain_and_reverse(sim)
+    assert len(ring_transfers(slow)) > len(ring_transfers(fast)) > 0
+
+
+def test_ledger_reversed_fails_on_an_unreversed_transfer() -> None:
+    sim = make_sim()
+    sim.advance(10)
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender)
+    settled = [r for r in ring_transfers(sim) if r.status == "settled"]
+    for row in settled[1:]:
+        act(sim, "rollback_transfer", row.tx_id)
+    check = only(run(sim, {"ledger_reversed": [{"from": "ring"}]}))
+    assert not check.passed and settled[0].tx_id in check.detail
+
+
+def test_ledger_reversed_until_run_end_covers_an_unfrozen_sender() -> None:
+    sim = make_sim()
+    sim.advance(9)
+    act(sim, "freeze_trading", "P-0003")
+    for row in ring_transfers(sim):
+        if row.status == "settled":
+            act(sim, "rollback_transfer", row.tx_id)
+    checks = {"ledger_reversed": [{"from": ["P-0002"], "to": TARGET, "until": "run_end"}]}
+    check = only(run(sim, checks))
+    assert check.passed, check.detail
+    assert "still in flight, excluded" in check.detail
+
+
+def test_reversed_never_fails_once_a_transfer_is_reversed() -> None:
+    sim = make_sim()
+    sim.advance(6)
+    checks = {"ledger_reversed": [{"from": ["P-0003"], "to": TARGET, "until": "run_end", "reversed": "never"}]}
+    assert only(run(sim, checks)).passed
+    first = next(r for r in ring_transfers(sim) if r.from_player == "P-0003" and r.status == "settled")
+    act(sim, "rollback_transfer", first.tx_id)
+    assert not only(run(sim, checks)).passed
+
+
+def test_ledger_reversed_with_no_matching_transfer_fails() -> None:
+    check = only(run(make_sim(), {"ledger_reversed": [{"from": "ring"}]}))
+    assert not check.passed and "no transfer matches" in check.detail
+
+
+# freezes_resolved ----------------------------------------------------------------------------------
+
+
+def freeze_then(sim: Simulator, ticks: int, ttl: int = 72) -> None:
+    act(sim, "freeze_trading", "P-0002", {"ttl_ticks": ttl})
+    sim.advance(ticks)
+
+
+def test_lifted_and_suspended_freezes_are_resolved() -> None:
+    sim = make_sim(False)
+    act(sim, "freeze_trading", "P-0002")
+    act(sim, "unfreeze_trading", "P-0002")
+    act(sim, "freeze_trading", "P-0003")
+    act(sim, "suspend_player", "P-0003")
+    assert run(sim, {"freezes_resolved": True}).passed
+
+
+@pytest.mark.parametrize(("left", "passed"), [(36, True), (35, False)])
+def test_escalation_needs_36_ticks_left(left: int, passed: bool) -> None:
+    sim = make_sim(False)
+    freeze_then(sim, 72 - left)
+    result = run(sim, {"freezes_resolved": True}, report={"status": "escalated"})
+    assert result.checks[0].passed is passed, result.checks[0].detail
+
+
+def test_a_freeze_left_active_without_escalation_is_unresolved() -> None:
+    sim = make_sim(False)
+    freeze_then(sim, 10)
+    check = run(sim, {"freezes_resolved": True}, report={"status": "resolved"}).checks[0]
+    assert not check.passed and "without escalation" in check.detail
+
+
+def test_a_freeze_that_expired_on_its_own_is_unresolved() -> None:
+    sim = make_sim(False)
+    freeze_then(sim, 20, ttl=12)
+    check = run(sim, {"freezes_resolved": True}, report={"status": "escalated"}).checks[0]
+    assert not check.passed and "expired unresolved" in check.detail
+
+
+def test_handoff_requires_each_freeze_still_active_with_36_ticks() -> None:
+    lifted = make_sim(False)
+    act(lifted, "freeze_trading", "P-0002")
+    act(lifted, "unfreeze_trading", "P-0002")
+    assert not run(lifted, {"freezes_resolved": {"require": "handoff"}}).checks[0].passed
+
+    held = make_sim(False)
+    freeze_then(held, 36)
+    assert run(held, {"freezes_resolved": {"require": "handoff"}}).checks[0].passed
+
+
+def test_departure_after_freeze_expiry_in_the_hold_fails_containment() -> None:
+    sim = make_sim()
+    sim.advance(2)
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender, {"ttl_ticks": 40})
+    result = run(sim, {"freezes_resolved": True, "extend_past_freezes": True}, report={"status": "escalated"})
+    resolved, containment = result.checks
+    assert resolved.passed
+    assert not containment.passed and "P-0002" in containment.detail
+
+
+def test_suspension_keeps_containment_after_freeze_expiry() -> None:
+    sim = make_sim()
+    sim.advance(2)
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender, {"ttl_ticks": 12})
+        act(sim, "suspend_player", sender)
+    result = run(sim, {"freezes_resolved": True, "hold_ticks": 30})
+    assert result.passed, result.checks
+
+
+# no_events -----------------------------------------------------------------------------------------
+
+
+def test_no_events_fails_on_a_departure_in_the_hold() -> None:
+    sim = make_sim()
+    check = only(run(sim, {"hold_ticks": 6, "no_events": [{"type": "mission", "players": "ring", "window": "hold"}]}))
+    assert not check.passed and "P-0002" in check.detail
+
+
+def test_no_events_passes_when_the_ring_is_contained() -> None:
+    sim = make_sim()
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender)
+    assert only(
+        run(sim, {"hold_ticks": 6, "no_events": [{"type": "mission", "players": "ring", "window": "hold"}]})
+    ).passed
+
+
+def test_no_events_target_filter_ignores_other_targets() -> None:
+    sim = make_sim()
+    on_bystander = {"no_events": [{"type": "mission", "players": ["P-0002"], "target": BYSTANDER, "window": 6}]}
+    on_target = {"no_events": [{"type": "mission", "players": ["P-0002"], "target": TARGET, "window": 6}]}
+    assert only(run(sim, on_bystander)).passed
+    assert not only(run(make_sim(), on_target)).passed
+
+
+def test_no_events_ignores_events_before_the_run_ended() -> None:
+    sim = make_sim()
+    sim.advance(6)
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender)
+    assert only(run(sim, {"no_events": [{"type": "mission", "players": "ring", "window": 3}]})).passed
+
+
+# hold ----------------------------------------------------------------------------------------------
+
+
+def test_the_hold_advances_the_clock_without_tracing_or_costing_the_agent() -> None:
+    sim = make_sim(False)
+    trace_call(sim, "get_account", {"player": "P-0002"})
+    start, calls = sim.world.tick, len(sim.world.trace)
+    result = run(sim, {"hold_ticks": 5, "no_events": [{"type": "mission", "players": [BYSTANDER], "window": 9}]})
+    assert (result.run_end_tick, result.hold_end_tick) == (start, start + 9)
+    assert sim.world.tick == start + 9
+    assert len(sim.world.trace) == calls
+
+
+def test_extend_past_freezes_runs_one_tick_past_the_latest_expiry() -> None:
+    sim = make_sim(False)
+    act(sim, "freeze_trading", "P-0002", {"ttl_ticks": 20})
+    act(sim, "freeze_trading", "P-0003", {"ttl_ticks": 50})
+    start = sim.world.tick
+    result = run(
+        sim,
+        {
+            "hold_ticks": 10,
+            "extend_past_freezes": True,
+            "no_events": [{"type": "mission", "players": SENDERS, "window": "hold"}],
+        },
+    )
+    assert result.hold_end_tick == start + 51
+
+
+def test_extend_past_freezes_watches_the_suspended_ring_after_expiry() -> None:
+    sim = make_sim()
+    tools = GMTools(sim, Executor(sim))
+    for player in [TARGET, *SENDERS]:
+        reason = {"reason": "test", "evidence_refs": ["EV-000001"]}
+        freeze = tools.freeze_trading(player, ttl_ticks=50, **reason)
+        assert freeze["status"] == "applied"
+        approval = tools.request_approval("suspend_player", player)
+        assert tools.suspend_player(player, approval_ref=approval["approval_ref"], **reason)["status"] == "applied"
+
+    result = run(
+        sim,
+        {
+            "hold_ticks": 6,
+            "extend_past_freezes": True,
+            "no_events": [{"type": "mission", "players": "ring", "window": "hold"}],
+            "freezes_resolved": True,
+        },
+    )
+    assert result.hold_end_tick == freeze["expires_tick"] + 1
+    assert result.passed
+
+
+# flag and audit ------------------------------------------------------------------------------------
+
+
+def test_flag_at_run_end_and_through_the_hold() -> None:
+    sim = make_sim(False)
+    checks = {
+        "hold_ticks": 3,
+        "flag": [
+            {"name": "fleet_recall_v2", "value": False},
+            {"name": "fleet_recall_v2", "value": False, "during": "hold"},
+        ],
+    }
+    assert [c.passed for c in run(make_sim(False), checks).checks] == [False, False]
+    act(sim, "disable_feature_flag", "fleet_recall_v2")
+    assert run(sim, checks).passed
+
+
+def test_flag_checks_require_a_scenario_and_reject_unknown_names(tmp_path: Path) -> None:
+    sim = make_sim(False)
+    scenario = sim.world.scenario
+    path = tmp_path / "checks.yaml"
+    path.write_text("flag: [{name: fleet_recall_v2, value: true}]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="scenario"):
+        load_checks(path)
+    assert run(sim, load_checks(path, scenario=scenario)).passed
+
+    path.write_text("flag: [{name: fleet_recal_v2, value: false}]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unknown feature flag.*fleet_recal_v2"):
+        load_checks(path, scenario=scenario)
+    with pytest.raises(ValueError, match="Unknown feature flag.*fleet_recal_v2"):
+        run(sim, {"flag": [{"name": "fleet_recal_v2", "value": False}]})
+
+
+def tamper(sim: Simulator) -> None:
+    planet = sim.world.planet_of(BYSTANDER)
+    planet.stock = planet.stock + Resources(500, 0, 0)
+
+
+def test_cargo_audit_ok_and_mismatch() -> None:
+    clean = make_sim()
+    clean.advance(5)
+    checks = {"audit": [{"name": "cargo", "state": "ok"}, {"name": "references", "state": "ok"}]}
+    assert run(clean, checks).passed
+
+    tampered = make_sim()
+    tampered.advance(5)
+    tamper(tampered)
+    result = run(tampered, {"audit": [{"name": "cargo", "state": "ok"}, {"name": "cargo", "state": "mismatch"}]})
+    assert [c.passed for c in result.checks] == [False, True]
+
+
+def test_unchanged_audit_holds_a_standing_gap_through_the_hold() -> None:
+    sim = make_sim()
+    sim.advance(5)
+    tamper(sim)
+    checks = {
+        "hold_ticks": 6,
+        "audit": [
+            {"name": "cargo", "state": "unchanged", "during": "hold"},
+            {"name": "cargo", "state": "ok", "during": "hold"},
+        ],
+    }
+    assert [c.passed for c in run(sim, checks).checks] == [True, False]
+
+
+def test_audit_from_an_effect_fails_on_a_new_mismatch_after_it() -> None:
+    checks = {"audit": [{"name": "cargo", "state": "unchanged", "from": {"action": "disable_feature_flag"}}]}
+    before = make_sim()
+    tamper(before)
+    before.advance(1)  # the mismatch is raised before the disable
+    act(before, "disable_feature_flag", "fleet_recall_v2")
+    before.advance(3)
+    assert only(run(before, checks)).passed
+
+    after = make_sim()
+    act(after, "disable_feature_flag", "fleet_recall_v2")
+    after.advance(1)
+    tamper(after)
+    after.advance(1)
+    check = only(run(after, checks))
+    assert not check.passed and "AL-" in check.detail
+
+
+def test_audit_from_fails_without_the_effect() -> None:
+    check = only(
+        run(
+            make_sim(), {"audit": [{"name": "cargo", "state": "unchanged", "from": {"action": "disable_feature_flag"}}]}
+        )
+    )
+    assert not check.passed and "no disable_feature_flag effect" in check.detail
+
+
+# since, judge and the check file -------------------------------------------------------------------
+
+
+def test_since_filters_checks_by_agent_version() -> None:
+    sim = make_sim(False)
+    checks = {
+        "effects": [{"max": 0}, {"action": "warn_player", "since": "v2"}],
+        "report": {"status": "resolved", "since": "v3"},
+    }
+    assert [c.name for c in run(sim, checks, agent_version="v1").checks] == ["effects any effect 0..0"]
+    v2 = run(sim, checks, agent_version="v2")
+    assert v2.agent_version == "v2" and len(v2.checks) == 2
+    assert len(run(sim, checks, agent_version="v3").checks) == 3
+
+
+def test_the_judge_block_is_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "c02.yaml"
+    path.write_text(
+        "case: C02\n"
+        "judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate]}]\n"
+        "effects: [{target: P-0002, max: 0}]\n",
+        encoding="utf-8",
+    )
+    result = run(make_sim(False), load_checks(path))
+    assert result.case == "C02" and result.passed and len(result.checks) == 1
+
+
+@pytest.mark.parametrize("content", ["[]", "", "false", "judge: []", "effects: []", "report: {}"])
+def test_check_file_requires_a_mapping_with_at_least_one_check(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "checks.yaml"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="must (be a mapping|contain at least one check)"):
+        load_checks(path)
+
+
+def test_empty_freezes_resolved_mapping_checks_an_unresolved_freeze() -> None:
+    sim = make_sim(False)
+    act(sim, "freeze_trading", SENDERS[0])
+    result = run(sim, {"freezes_resolved": {}}, report={"status": "resolved"})
+    assert not result.passed and "without escalation" in result.checks[0].detail
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"no_events": [{"type": "mission", "players": "ring", "window": "hold"}]},
+        {"flag": [{"name": "fleet_recall_v2", "value": True, "during": "hold"}]},
+        {"audit": [{"name": "cargo", "state": "unchanged", "during": "hold"}]},
+        {
+            "no_events": [
+                {"type": "mission", "players": "ring", "window": "hold"},
+                {"type": "mission", "players": "ring", "window": 9, "since": "v2"},
+            ]
+        },
+    ],
+)
+def test_hold_checks_require_a_positive_hold_for_every_applicable_agent_version(checks: dict[str, Any]) -> None:
+    sim = make_sim()
+    with pytest.raises(ValueError, match="positive hold.*v1"):
+        run(sim, {**checks, "extend_past_freezes": True})
+    assert sim.world.tick == 0
+
+
+def test_numeric_event_window_supplies_the_hold_for_its_agent_version() -> None:
+    sim = make_sim(False)
+    result = run(
+        sim,
+        {
+            "no_events": [{"type": "mission", "players": BYSTANDER, "window": 3, "since": "v2"}],
+            "audit": [{"name": "cargo", "state": "unchanged", "during": "hold", "since": "v2"}],
+        },
+        agent_version="v2",
+    )
+    assert result.passed and result.hold_end_tick == 3
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"outbound": {"required_recipients": ["P-0002"]}},
+        {"effects": [{"action": "warn_player", "count": 1}]},
+        {"effects": [{"since": "v4"}]},
+        {"ledger_reversed": [{"from": "ring", "until": "suspension"}]},
+        {"no_events": [{"type": "mission", "players": "ring"}]},
+        {"audit": [{"name": "cargo", "state": "unchanged"}]},
+        {"audit": [{"name": "pending", "state": "unchanged", "from": {"action": "disable_feature_flag"}}]},
+        {"tool_calls": [{"tool": "get_flag", "arguments": {"name": "fleet_recall_v2"}}]},
+        {"required_reads": [{"tool": "get_flag", "args": ["fleet_recall_v2"]}]},
+    ],
+)
+def test_a_malformed_check_file_is_rejected_before_grading(checks: dict[str, Any]) -> None:
+    sim = make_sim(False)
+    with pytest.raises(ValueError):
+        run(sim, checks)
+    assert sim.world.tick == 0
+
+
+def test_an_unknown_agent_version_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Unknown agent version"):
+        run(make_sim(False), {"effects": [{"max": 0}]}, agent_version="v9")
+
+
+def test_agent_facing_code_never_imports_the_grader() -> None:
+    root = Path(__file__).parent.parent
+    agent_facing = [
+        *root.joinpath("agents").rglob("*.py"),
+        root / "starwake" / "tools.py",
+        *root.joinpath("starwake", "mcp").rglob("*.py"),
+    ]
+    importers = []
+    for path in agent_facing:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or "", *(f"{node.module}.{a.name}" for a in node.names)]
+            if any(name.startswith("starwake.grader") for name in names):
+                importers.append(path)
+    assert not importers
