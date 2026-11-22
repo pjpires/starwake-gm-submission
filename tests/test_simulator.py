@@ -75,7 +75,7 @@ def test_event_schema() -> None:
         "gm_action",
     }
     with pytest.raises(ValueError):
-        sim.world.add_event("tribute", player_id="P-0001")
+        sim.world.add_event("declared_transfer", player_id="P-0001")
 
 
 def test_a_failing_tool_call_is_still_traced_and_ticks() -> None:

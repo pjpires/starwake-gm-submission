@@ -10,7 +10,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from starwake import abuse, alerts, behaviours, lifecycle, transport
+from starwake import abuse, alerts, behaviours, lifecycle, reports, transport
 from starwake.clock import SimClock
 from starwake.model import Account, FeatureFlags, Planet, Player, Rules, ToolCall, World
 from starwake.resources import Resources
@@ -22,6 +22,7 @@ DEFAULT_LOGIN_RATE = 0.05
 PHASES: tuple[Callable[[World], None], ...] = (
     transport.step,
     lifecycle.step,
+    reports.step,
     behaviours.step,
     abuse.step,
     alerts.step,
@@ -66,6 +67,8 @@ def build_world(scenario: Scenario) -> World:
         )
     world.initial_stock = sum((planet.stock for planet in world.planets.values()), Resources())
     abuse.validate(world)
+    reports.validate(world)
+    reports.step(world)
     return world
 
 

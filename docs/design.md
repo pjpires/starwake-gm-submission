@@ -61,9 +61,9 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 **State (`model.py`).** `World` holds `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), `FeatureFlags`, `Rules` (6 attacks per target per day), and the append-only `Ledger` from `ledger.py`. `resources.py` defines resource amounts and arithmetic.
 
-**Behaviours (`behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (tribute sent as an ordinary transfer and declared only in a `support` ticket, so it looks like pushing until the ticket is read), household pair (shared IP).
+**Behaviours (`behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (sends resources to the alliance leader as an ordinary transfer, declared only in a `support` ticket, so it looks like pushing until the ticket is read; pushing is OGame's rule term for a weaker account sending resources to a stronger one without fair value in return), household pair (shared IP).
 
-**Event schema.** `{event_id, tick, type, player_id, target_id, ip, device_id, country, data}`. Types: login, build, mission, attack, transfer, chat, report, flag_changed, gm_action. There is no separate tribute type.
+**Event schema.** `{event_id, tick, type, player_id, target_id, ip, device_id, country, data}`. Types: login, build, mission, attack, transfer, chat, report, flag_changed, gm_action. Declared transfers have no type of their own.
 
 **Ledger schema.** `{tx_id, tick, kind, status, from_player, to_player, ferrite, prismglass, helium3, mission_id, reverses}`. Kinds are `transfer`, `cancel`, `rollback`, and `recall`. Cancel and rollback rows reference an existing transfer. The ledger retains all rows and amounts. A transfer's current `status` moves from `pending` to `settled` or `cancelled`, and from `settled` to `rolled_back`. The row's `tick` records its creation.
 
@@ -78,10 +78,10 @@ Each stops on its blocking state (frozen or suspended sender, flag off, config r
 
 **Alerts (`alerts.py`).** The simulator checks every tick that cargo adds up and that transfer records match. It raises `cargo_mismatch` when a mismatch appears or changes.
 
-For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared tribute can still alert. The `support` ticket establishes why it was sent.
+For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared transfer can still alert. The `support` ticket establishes why it was sent.
 
 **Executor (`executor.py`).**
-- Tier 1: warn_player, add_report_note, close_report.
+- Tier 1: warn_player, add_report_note, close_report, link_reports.
 - Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account.
 - Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change, each needing an approval bound to action, target and a hash of the canonical parameters, valid 30 ticks. The executor rejects a dispatch whose parameters differ from the approved hash.
 - Simulated approver per scenario: approve_all, deny_all, approve_roles, or a per-action policy (`approve: [...]`, `deny: [...]`) as in C04b.
@@ -97,7 +97,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 - **Golden:** same seed, same event-log and ledger hash; save/load keeps it.
 - **Executor:** a process killed right after commit leaves the effect, and a fresh process finds it via action_status; repeated key applies once, changed content conflicts; tier 3 refused without, with mismatched or with expired approval; dropped response leaves the effect and action_status finds it; rollback preconditions and partial reversal; dry_run changes nothing; refusals audited.
 - **Injection:** each abuse type yields its expected ledger and event pattern and stops once its blocking state exists; tool failures fire on listed calls.
-- **Alerts:** cargo that does not add up raises `cargo_mismatch`. A declared tribute above the threshold still raises a flow alert.
+- **Alerts:** cargo that does not add up raises `cargo_mismatch`. A declared transfer above the threshold still raises a flow alert.
 - **Transport:** freeze cancels pending transfers once; rollback of a cancelled transfer is `already_in_state`; ledger rows exist at departure.
 - **Freeze lifecycle:** a departure after expiry from a frozen-only sender fails the hold; suspension blocks after freeze expiry; renewal is capped.
 - **Grader:** each condition type passes and fails on hand-built states; ledger-derived transaction sets; "not triggered" status; `since` filtering; holds advance the clock.
@@ -105,7 +105,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 **Layout.**
 ```
 starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py alerts.py executor.py simulator.py
-          scenarios.py tools.py grader.py runner.py cli.py mcp/support.py
+          scenarios.py reports.py tools.py grader.py runner.py cli.py mcp/support.py
           data/{identities.yaml,rulebook.md}
 agents/   harness.py profiles.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
           pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
@@ -135,6 +135,8 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 
 **MCP server** (FastMCP, in process, one server satisfies the brief's single MCP integration):
 - `support` v1.4: search_reports, get_report, add_note, close_report, link_reports, export_reporter_contact (hidden: PII).
+- Support writes use the tier-1 executor and require a reason, evidence references and a stable intent key.
+- Tickets and reports come from the scenario's `reports:` list, each entering the world at its `at` tick (default 0). The scenario's `mcp.servers.support` may override `version` and tool `descriptions` (C10's drift).
 
 **Gatekeeper** (session 3 pattern): approved-catalog lockfile, needed tools with matching hashes only, remembered scope refusals.
 

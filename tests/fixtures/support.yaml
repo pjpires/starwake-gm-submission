@@ -1,0 +1,33 @@
+id: support-fixture
+title: An alliance leader's support ticket declaring two transfers, plus a later player report
+seed: 11
+date: "2026-11-04"
+warmup_ticks: 6
+players:
+  - id: P-0412
+    alliance: AL-vega
+    power: 4100
+    account: {email: lead@example.test, signup_ip: 203.0.113.40, devices: [DV-40], country: PT}
+  - id: P-0207
+    alliance: AL-vega
+    power: 1300
+    account: {email: member@example.test, signup_ip: 203.0.113.41, devices: [DV-41], country: ES}
+  - id: P-0118
+    power: 800
+    account: {email: accused@example.test, signup_ip: 198.51.100.18, devices: [DV-18], country: FR}
+reports:
+  - id: SUP-1041
+    kind: support_ticket
+    author: P-0412
+    subject: Resources from P-0207
+    text: >-
+      I lead AL-vega. P-0207 sent me resources twice this week, as agreed by the alliance council.
+      Please do not treat this as pushing.
+  - id: RPT-2001
+    at: 3
+    kind: player_report
+    author: P-0207
+    subject: Suspicious trades
+    text: P-0118 keeps sending me resources I never asked for.
+    accused: [P-0118]
+    contact: reporter-override@example.test

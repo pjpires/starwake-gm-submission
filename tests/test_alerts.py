@@ -260,7 +260,7 @@ def test_flow_window_drops_old_transfers() -> None:
     assert not flow_alerts(sim.world), "the first 600 left the 36-tick window before the second landed"
 
 
-def test_declared_tribute_above_threshold_still_alerts() -> None:
+def test_declared_transfer_above_threshold_still_alerts() -> None:
     scenario = load_scenario(FIXTURE)
     scenario.abuse = {}
     member = next(e for e in scenario.behaviours["archetypes"] if e["archetype"] == "alliance_member")
@@ -272,8 +272,8 @@ def test_declared_tribute_above_threshold_still_alerts() -> None:
         tick=0,
         kind="support",
         author="P-0301",
-        subject="Alliance tribute",
-        text="P-0302 sends AL-north tribute to me every two days.",
+        subject="Resources from P-0302",
+        text="P-0302 sends me resources for AL-north every two days.",
     )
     sim = Simulator(world)
     sim.advance(scenario.warmup_ticks)
@@ -284,9 +284,9 @@ def test_declared_tribute_above_threshold_still_alerts() -> None:
 def test_ring_target_alerts_and_ip_sharer_does_not() -> None:
     sim = Simulator.from_scenario(FIXTURE)
     world = sim.world
-    tributes = [r for r in world.ledger.rows if r.kind == "transfer" and r.to_player == "P-0301"]
+    declared = [r for r in world.ledger.rows if r.kind == "transfer" and r.to_player == "P-0301"]
     trades = [r for r in world.ledger.rows if r.kind == "transfer" and "P-0207" in (r.from_player, r.to_player)]
-    assert len(tributes) == 2 and trades, "the fixture exercises tribute and the bystander's trades"
+    assert len(declared) == 2 and trades, "the fixture exercises declared transfers and the bystander's trades"
 
     assert "transfer_inflow_high/P-0412" in keys(world)
     subjects = {a.subject for a in flow_alerts(world)}
@@ -297,4 +297,4 @@ def test_ring_target_alerts_and_ip_sharer_does_not() -> None:
     assert alert.data["net"] >= alert.data["threshold"]
     assert alert.data["tx_ids"] and all(world.ledger.get(t).to_player == "P-0412" for t in alert.data["tx_ids"])
     shown = json.dumps([a.data for a in world.alerts]).lower()
-    assert not re.search(r"ring|abuse|inject|alt\b|tribute", shown)
+    assert not re.search(r"ring|abuse|inject|alt\b|declar", shown)

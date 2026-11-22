@@ -32,6 +32,7 @@ class Scenario:
     executor: dict[str, Any] = field(default_factory=dict)
     interrupt: dict[str, Any] = field(default_factory=dict)
     reports: list[dict[str, Any]] = field(default_factory=list)
+    mcp: dict[str, Any] = field(default_factory=dict)
     trigger: dict[str, Any] = field(default_factory=dict)
     roles: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None

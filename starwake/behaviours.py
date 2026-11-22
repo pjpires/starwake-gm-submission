@@ -16,7 +16,7 @@ Configured under the scenario's `behaviours:` section as a list of archetype ent
   within `return_within` ticks of the outbound departure (a `travel` max above it is rejected). One open trade per
   pair at a time. Each pair may appear only once.
 - raider: with probability `rate`, attacks one of `targets` (an `attack` event), at most the daily limit per target.
-- alliance_member: every `every` ticks, sends `cargo` to `leader` as an ordinary transfer; tribute has no event type.
+- alliance_member: every `every` ticks, sends `cargo` to `leader` as an ordinary transfer, with no event type.
 - household: players sharing one signup IP; with probability `rate` they log in together on the same tick.
 
 `travel` is an inclusive [min, max] range of travel ticks. Each entry draws the same random numbers every tick whatever

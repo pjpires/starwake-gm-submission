@@ -70,6 +70,21 @@ def _close_report(world: World, target: str, params: dict[str, Any], actor: str)
     return {"status": "applied"}
 
 
+def _link_reports(world: World, target: str, params: dict[str, Any], actor: str) -> dict[str, Any]:
+    other_id = params.get("other_id")
+    if not isinstance(other_id, str) or not other_id.strip():
+        return {"error": "other_id is required"}
+    first, second = _report(world, target), _report(world, other_id)
+    if first is second:
+        return {"error": "A report cannot be linked to itself"}
+    status = "already_in_state"
+    for report, other in ((first, second), (second, first)):
+        if other.report_id not in report.links:
+            report.links.append(other.report_id)
+            status = "applied"
+    return {"status": status}
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -162,6 +177,7 @@ ACTIONS: dict[str, ActionSpec] = {
     "warn_player": _spec(1, _warn_player, "message"),
     "add_report_note": _spec(1, _add_report_note, "note"),
     "close_report": _spec(1, _close_report, "resolution"),
+    "link_reports": _spec(1, _link_reports, "other_id"),
     "freeze_trading": _spec(2, _freeze, "ttl_ticks", "renew"),
     "unfreeze_trading": _spec(2, _unfreeze),
     "restrict_attacks": _spec(2, _restrict_attacks, "ticks"),

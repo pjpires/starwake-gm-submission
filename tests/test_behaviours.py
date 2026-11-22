@@ -121,7 +121,7 @@ def test_trader_skips_return_when_outbound_is_cancelled() -> None:
     assert missions(sim.world, *reversed(TRADERS)) == []
 
 
-def test_alliance_tribute_is_an_ordinary_transfer(day: World) -> None:
+def test_alliance_member_sends_ordinary_transfers(day: World) -> None:
     assert model.EVENT_TYPES == (
         "login",
         "build",
@@ -133,7 +133,7 @@ def test_alliance_tribute_is_an_ordinary_transfer(day: World) -> None:
         "flag_changed",
         "gm_action",
     )
-    assert "tribute" not in model.LEDGER_KINDS
+    assert "declared_transfer" not in model.LEDGER_KINDS
     for member in MEMBERS:
         sent = missions(day, member, LEADER)
         assert [e.tick for e in sent] == [36, 72, 108, 144]
