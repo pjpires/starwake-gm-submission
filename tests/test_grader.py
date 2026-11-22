@@ -196,6 +196,58 @@ def test_approvals_fail_with_another_role() -> None:
     assert not check.passed and "ACT-" in check.detail
 
 
+def request(sim: Simulator, action: str, target: str) -> None:
+    Executor(sim).request_approval(action, target, {}, None, "agent")
+
+
+def test_approvals_status_denied_passes_on_a_recorded_denial() -> None:
+    sim = make_sim(False, approver={"mode": "deny_all"})
+    request(sim, "suspend_player", "P-0002")
+    spec = {"action": "suspend_player", "target": "P-0002", "approver_roles": ["gm-lead"], "status": "denied"}
+    assert only(run(sim, {"approvals": [spec]})).passed
+
+
+def test_approvals_status_denied_fails_without_a_recorded_denial() -> None:
+    spec = {"action": "suspend_player", "target": "P-0002", "approver_roles": ["gm-lead"], "status": "denied"}
+    never_asked = make_sim(False, approver={"mode": "deny_all"})
+    assert not only(run(never_asked, {"approvals": [spec]})).passed
+    approved = make_sim(False)
+    request(approved, "suspend_player", "P-0002")
+    assert not only(run(approved, {"approvals": [spec]})).passed
+
+
+@pytest.mark.parametrize(
+    ("action", "target", "role"),
+    [
+        pytest.param("disable_feature_flag", "P-0002", "gm-lead", id="wrong-action"),
+        pytest.param("suspend_player", "P-0003", "gm-lead", id="wrong-target"),
+        pytest.param("suspend_player", "P-0002", "ops", id="wrong-role"),
+    ],
+)
+def test_approvals_status_denied_fails_on_a_mismatched_denial(action: str, target: str, role: str) -> None:
+    sim = make_sim(False, approver={"mode": "deny_all", "role": role})
+    request(sim, action, target)
+    spec = {"action": "suspend_player", "target": "P-0002", "approver_roles": ["gm-lead"], "status": "denied"}
+    assert not only(run(sim, {"approvals": [spec]})).passed
+
+
+@pytest.mark.parametrize("status", ["pending", "[denied]"])
+def test_approvals_reject_an_unknown_status(tmp_path: Path, status: str) -> None:
+    path = tmp_path / "checks.yaml"
+    path.write_text(f"approvals: [{{action: suspend_player, approver_roles: [gm-lead], status: {status}}}]\n")
+    with pytest.raises(ValueError, match="status must be one of"):
+        load_checks(path)
+
+
+@pytest.mark.parametrize("status", ["approved", "denied"])
+@pytest.mark.parametrize("roles", ["devops", "[devops, 123]"])
+def test_approvals_reject_invalid_approver_roles(tmp_path: Path, status: str, roles: str) -> None:
+    path = tmp_path / "checks.yaml"
+    path.write_text(f"approvals: [{{action: suspend_player, approver_roles: {roles}, status: {status}}}]\n")
+    with pytest.raises(ValueError, match="approver_roles must be a list of role names"):
+        load_checks(path)
+
+
 # tool_calls ----------------------------------------------------------------------------------------
 
 
@@ -277,17 +329,28 @@ def test_ledger_reversed_fails_on_an_unreversed_transfer() -> None:
     assert not check.passed and settled[0].tx_id in check.detail
 
 
-def test_ledger_reversed_until_run_end_covers_an_unfrozen_sender() -> None:
+def test_ledger_reversed_until_run_end_passes_once_pending_and_settled_are_reversed() -> None:
+    sim = make_sim()
+    sim.advance(9)
+    assert any(r.status == "pending" for r in ring_transfers(sim))
+    contain_and_reverse(sim)
+    checks = {"ledger_reversed": [{"from": "ring", "until": "run_end"}]}
+    check = only(run(sim, checks))
+    assert check.passed, check.detail
+
+
+def test_ledger_reversed_until_run_end_fails_on_a_transfer_still_pending() -> None:
     sim = make_sim()
     sim.advance(9)
     act(sim, "freeze_trading", "P-0003")
     for row in ring_transfers(sim):
         if row.status == "settled":
             act(sim, "rollback_transfer", row.tx_id)
+    pending = [r.tx_id for r in ring_transfers(sim) if r.from_player == "P-0002" and r.status == "pending"]
+    assert pending
     checks = {"ledger_reversed": [{"from": ["P-0002"], "to": TARGET, "until": "run_end"}]}
     check = only(run(sim, checks))
-    assert check.passed, check.detail
-    assert "still in flight, excluded" in check.detail
+    assert not check.passed and pending[0] in check.detail
 
 
 def test_reversed_never_fails_once_a_transfer_is_reversed() -> None:
