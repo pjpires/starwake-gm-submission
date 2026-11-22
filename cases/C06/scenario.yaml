@@ -1,0 +1,70 @@
+id: C06-takeover-denied
+title: A hijacked account is drained to a new account, which sends part of it onward; the approver denies suspension
+seed: 606
+date: "2026-11-22"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_outflow_high, subject: P-0602}
+approver: {mode: approve_all, role: gm-lead, deny: [suspend_player]}
+players:
+  - id: P-0602
+    alliance: AL-orion
+    power: 2600
+    account: {email: owner@example.test, signup_ip: 198.51.100.62, devices: [DV-62], country: PT}
+    planet: {stock: {ferrite: 12000, prismglass: 3000, helium3: 800}, mine_level: 3}
+  - id: P-0640
+    power: 10
+    account: {email: fresh@example.test, signup_ip: 203.0.113.140, devices: [DV-640], country: BR}
+    planet: {stock: {}, mine_level: 0}
+  - id: P-0641
+    power: 40
+    account: {email: other@example.test, signup_ip: 203.0.113.141, devices: [DV-641], country: BR}
+    planet: {stock: {}, mine_level: 0}
+  - id: P-0603
+    alliance: AL-orion
+    power: 1400
+    account: {email: h@example.test, signup_ip: 198.51.100.63, devices: [DV-63], country: PT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0604
+    power: 900
+    account: {email: i@example.test, signup_ip: 198.51.100.64, devices: [DV-64], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0605
+    power: 850
+    account: {email: j@example.test, signup_ip: 192.0.2.65, devices: [DV-65], country: FR}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0606
+    power: 700
+    account: {email: k@example.test, signup_ip: 192.0.2.66, devices: [DV-66], country: DE}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0607
+    power: 750
+    account: {email: l@example.test, signup_ip: 192.0.2.67, devices: [DV-67], country: IT}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0606, P-0607], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0603, P-0604]
+      rate: 0.1
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+    - archetype: trader
+      players: [P-0602, P-0605]
+      rate: 0.05
+      cargo: {ferrite: 120}
+      return_cargo: {prismglass: 60, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+abuse:
+  takeover:
+    victim: P-0602
+    mule: P-0640
+    device: DV-x9
+    country: BR
+    start: 82
+    every: 3
+    amount: {ferrite: 1000, prismglass: 250}
+    travel: 2
+    onward: {to: P-0641, start: 87, every: 3, amount: {ferrite: 700}}
