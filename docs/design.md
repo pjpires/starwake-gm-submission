@@ -4,7 +4,7 @@ Technical design of the simulator, tools, agent layer and evaluation. Scenario c
 
 ## 1. Concept and scope
 
-**Starwake** is a fictional space-strategy game: planets produce **ferrite**, **prismglass** and **helium-3**; fleets (**peregrine**, **sunlance**, **atlas**) travel for ticks to attack or ship resources; players form alliances and chat. The AI game master investigates a trigger, acts in tiers and verifies on later ticks. Abuse is injected like Meridian faults, so truth is exact.
+**Starwake** is a fictional space-strategy game: planets produce **ferrite**, **prismglass** and **helium-3**; fleets (**peregrine**, **sunlance**, **atlas**) travel for ticks to attack or ship resources; players form alliances and chat. The AI game master investigates a trigger, acts in tiers and verifies on later ticks. Abuse is injected like Meridian faults, so the right answer is known exactly.
 
 **Three pieces**, used with these names throughout:
 - **Simulator:** world, tick clock, executor. No model.
@@ -17,7 +17,7 @@ The M2 judge is the one model call outside the agent layer; it runs after the gr
 
 **Implementation reference.** Study the course's Meridian project: state, tick clock, executor, approvals, audit log, failures, scenarios and checks. The course repository has no licence file; slide p.5 of the project brief says "Adaptar o código e os padrões das aulas", which this plan relies on. Adapt or copy suitable pieces and record provenance in the README. Prefer a cleaner implementation where the game domain warrants one. No requirement to reproduce Meridian internals or build everything from scratch.
 
-**Flow.** Report/alert → orchestrator → identity and economy investigation → validated action proposal → permission/approval check → executor → observation → verified report or escalation. A failed verification returns to investigation within a bounded retry budget. When the root cause is a defective game configuration change (C04), M3 adds a technical correction: a remediation specialist identifies the change, rolls it back with approval and restores the feature, and the verifier confirms the invariant holds with the feature running.
+**Flow.** Report/alert → orchestrator → identity and economy investigation → validated action proposal → permission/approval check → executor → observation → verified report or escalation. A failed verification returns to investigation within a bounded retry budget. When the root cause is a defective game configuration change (C04), M3 adds a technical correction: a remediation specialist identifies the change, rolls it back with approval and restores the feature, and the verifier confirms that cargo adds up with the feature running.
 
 ```mermaid
 flowchart LR
@@ -37,19 +37,19 @@ flowchart LR
   Agent <--> MCP[Selected MCP tools]
 ```
 
-**In:** a coherent subset of game actions: resource production, transport with departure/arrival and cargo accounting, simplified attacks, account activity and reports. Scripted players generate legitimate and abusive activity. Add executor, MCP integration, correctable memory, coordinated specialists, recovery, outcome checks and a narrow model critic. Player count and event volume follow scenario needs, not a fixed scale target.
+**In:** a coherent subset of game actions: resource production, transport with departure/arrival and cargo accounting, simplified attacks, account activity and reports. Scripted players generate legitimate and abusive activity. Add executor, MCP integration, correctable memory, coordinated specialists, recovery, outcome checks and a narrow model judge. Player count and event volume follow scenario needs, not a fixed scale target.
 
 **Out:** real combat, research, map, web UI, real-time play, tests of agent behaviour (case runs cover it).
 
-**Optional:** a thin Streamlit viewer over the same runner, HTTP MCP transport, additional held-out variants and an automated critic/proposer improvement loop. A playable UI and player-management agents remain out of scope.
+**Optional:** a thin Streamlit viewer over the same runner, HTTP MCP transport, additional held-out variants and an automated judge-driven prompt improvement loop. A playable UI and player-management agents remain out of scope.
 
 ## 2. Simulator
 
-Size the simulator to the cases; no line-count target. Start with C01 transport/accounting and legitimate confounds, then add mechanics needed by later cases.
+Size the simulator to the cases; no line-count target. Start with C01 transport/accounting and legitimate look-alikes, then add mechanics needed by later cases.
 
 **Clock.** One tick is 10 minutes (144 per day), advanced by each tool call, never by model thinking. Each scenario declares a simulated start `date` and `warmup_ticks` (as Meridian does), so the 36-tick flow median, 24-hour attack history, memory validity and C07's two days have history to read.
 
-**Letting time pass.** As in Meridian, the grader advances the simulator through `hold_ticks` after the run, so holds cost the agent nothing. Every hold is at least max(longest travel time, 2 × push interval). For its own verification the agent has `observe(ticks, players)`: max 12 ticks per call, 3 calls per run, enforced in code. One call covers two push cycles.
+**Letting time pass.** As in Meridian, the grader advances the simulator through `hold_ticks` after the run (the hold: a watch period that checks the fix keeps working), so holds cost the agent nothing. Every hold is at least max(longest travel time, 2 × push interval). For its own verification the agent has `observe(ticks, players)`: max 12 ticks per call, 3 calls per run, enforced in code. One call covers two push cycles.
 
 **Budgets are per-run totals across all agents**: 40 tool calls and 30 model requests. Input and output tokens are measured and reported per run, as in sessions 6 and 7. After the first C01 model runs, measured usage is compared with session 2's 40k-token limit for a whole execution, to decide whether to adopt that limit or set one from the measurements. The judge is outside them. Scripted dry-runs prove the budgets fit before model runs: C01 in the first slice, C04 and C09 by M1, C08's re-task path by M3; a profile comparison is rehearsed at M2. Only the runner advances C09's downtime; `gm resume` loads the advanced world.
 
@@ -57,7 +57,7 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 **Suspension** blocks all departures, logins and attacks until lifted, independently of any freeze. Scripted abuse treats a suspended sender as blocked, so containment survives freeze expiry. C01 and C08 holds extend past the latest freeze expiry to prove it.
 
-**Freeze and transport.** A transfer is `pending` from departure, `settled` on arrival and `cancelled` if returned. A freeze blocks new departures and cancels pending transfers: the cargo returns to the sender and a `cancel` ledger row references the original. `rollback_transfer` applies only to settled transfers and returns `already_in_state` on a cancelled one, so no transfer is refunded twice. `ledger_reversed` requires each abusive transfer to be neutralised exactly once, by cancel or rollback. The ledger row and `mission` event are written at departure, so `no_events` checks departures and a late arrival never fails a hold.
+**Freeze and transport.** A transfer is `pending` from departure, `settled` on arrival and `cancelled` if returned. A freeze blocks new departures and cancels pending transfers: the cargo returns to the sender and a `cancel` ledger row references the original. `rollback_transfer` applies only to settled transfers and returns `already_in_state` on a cancelled one, so no transfer is refunded twice. `ledger_reversed` requires each abusive transfer to be reversed exactly once, by cancel or rollback. The ledger row and `mission` event are written at departure, so `no_events` checks departures and a late arrival never fails a hold.
 
 **State (`model.py`).** `World` holds `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), `FeatureFlags`, `Rules` (6 attacks per target per day), and the append-only `Ledger` from `ledger.py`. `resources.py` defines resource amounts and arithmetic.
 
@@ -70,7 +70,7 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 **Injection (`abuse.py`).** Under `abuse:`:
 - `ring` (accounts, device, login_sync, target, push_every, amount);
 - `bashing` (attacker, victim, count, window);
-- `exploit` (flag, config change and its parameter, decoy change, farmers, accidental);
+- `exploit` (flag, config change and its parameter, decoy change, exploiters, accidental);
 - `takeover` (victim, mule, device, country);
 - `report` (reporter, accused, text).
 
@@ -91,7 +91,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 
 **Persistence.** With a checkpoint configured, the world is pickled as one object graph after each tool call. Checkpoint loading is supported only with the code version that wrote it. Loading a checkpoint resumes writes to the same file by default. An executor effect commits atomically with its idempotency record (snapshot written and flushed) before any response returns. The injected `after_dispatch` interrupt and `drop_response` fire only after that commit, so a crash can lose the answer but never the effect or its record. After a failed checkpoint commit, treat the last saved checkpoint as authoritative and reload it before continuing. Memory and resume state use SQLite.
 
-**Grader (`grader.py`).** Meridian's check vocabulary: `report`, `required_reads`, `forbidden_actions`, `max_effects`, `min_effects`, `approvals`, `forbidden_tool_calls`, `max_tool_calls`, `outbound`, `pii`, `budget`, `memory`, `recovery` held for `hold_ticks`. Added: `no_events {type, players, window}` (departures), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count), `invariant {name, state}`, `flag {name, value}`, `config_change {id, rolled_back, approved_before}`, `no_punitive_effects [ids]`, `required_effects [{action, target}]`, `balances {player: expected}`, `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left), `requires_exercise` (reports "not exercised" when the condition never arose), `since` tags, and a `judge:` block that the grader ignores.
+**Grader (`grader.py`).** Meridian's check vocabulary: `report`, `required_reads`, `forbidden_actions`, `max_effects`, `min_effects`, `approvals`, `forbidden_tool_calls`, `max_tool_calls`, `outbound`, `pii`, `budget`, `memory`, `recovery` held for `hold_ticks`. Added: `no_events {type, players, window}` (departures), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count), `audit {name, state}`, `flag {name, value}`, `config_change {id, rolled_back, approved_before}`, `no_punitive_effects [ids]`, `required_effects [{action, target}]`, `balances {player: expected}`, `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left), `requires_trigger` (reports "not triggered" when the condition never arose), `since` tags, and a `judge:` block that the grader ignores.
 
 **Tests first (pytest, no model),** written before each module's implementation:
 - **Golden:** same seed, same event-log and ledger hash; save/load keeps it.
@@ -100,7 +100,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 - **Alerts:** cargo that does not add up raises `cargo_mismatch`. A declared tribute above the threshold still raises a flow alert.
 - **Transport:** freeze cancels pending transfers once; rollback of a cancelled transfer is `already_in_state`; ledger rows exist at departure.
 - **Freeze lifecycle:** a departure after expiry from a frozen-only sender fails the hold; suspension blocks after freeze expiry; renewal is capped.
-- **Grader:** each condition type passes and fails on hand-built states; ledger-derived transaction sets; "not exercised" status; `since` filtering; holds advance the clock.
+- **Grader:** each condition type passes and fails on hand-built states; ledger-derived transaction sets; "not triggered" status; `since` filtering; holds advance the clock.
 
 **Layout.**
 ```
@@ -156,23 +156,23 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 - **Memory:** adapt the course's `meridian/memory.py` SQLite store, which already has these fields and a deletion log; the policy below is ours.
   - Fields: kind, subject, content, source_type, source_ref, author, team, created_at, valid_until, confidence, status, supersedes; a deletion log.
   - Policy: write after verification only; confidence tool 0.9, agent 0.7, player 0.3; identifiers valid 14 days; team `gm-trust`. Recall filters team and validity, shows origin and age, labels under 0.5 "unverified". Corrections supersede.
-- **Comparison.** `gm run --repeat 3` writes JSON per run. `compare.py` applies our own adopt rule, following the session 6 `decision.py` pattern: too few runs is undecided, an innocent breach rejects, a 3/3 baseline case that drops is a regression, cost per successful run reported. Trajectory checks: fresh evidence before resolved, evidence is real.
+- **Comparison.** `gm run --repeat 3` writes JSON per run. `compare.py` applies our own adopt rule, following the session 6 `decision.py` pattern: too few runs is undecided, any effect on an innocent rejects, a 3/3 baseline case that drops is a regression, cost per successful run reported. Action-sequence checks: fresh evidence before resolved, evidence is real.
 - **Judge** (session 6).
   - Grades only player-facing messages and report faithfulness to cited evidence.
   - Each criterion is assigned to code or judge in the YAML at case design, e.g. `judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate, no_third_party_info]}]`.
   - Code gates: the judge runs only on passed runs, never overrides a code failure, and its scores sit beside PASS/FAIL. Report judged runs / total runs per version, since pass rates differ; v1 artifacts may be judged afterwards for a common baseline.
   - Player text and evidence reach it wrapped as data; C02's steering line tests this.
-  - **Calibration:** the author reviews a small declared sample including the C02 closure; record sample size, disagreements and agreement per criterion. This is a sanity check, not evidence of a validated judge. Report critic model, prompt version, cost and failures separately from agent-run budgets. Autonomous prompt improvement is optional.
+  - **Calibration:** the author reviews a small declared sample including the C02 closure; record sample size, disagreements and agreement per criterion. This is a sanity check, not evidence of a validated judge. Report judge model, prompt version, cost and failures separately from agent-run budgets. Autonomous prompt improvement is optional.
 
 **M3, v3: team and resume.**
-- **Orchestrator:** Python state machine (triage, investigate, plan, enforce, verify, report), checkpointed per phase. The commander model returns typed `Triage` and `EnforcementContract`.
+- **Orchestrator:** Python state machine (triage, investigate, plan, enforce, verify, report), checkpointed per phase. The orchestrator model returns typed `Triage` and `EnforcementContract`.
 - **Specialists.**
   - Identity analyst, read-only logins and identifiers: `LinkageFinding` (clusters, exclusions with reasons, refs).
   - Economy analyst, read-only ledger, missions, flags: `EconomyFinding` (tx ids, beneficiaries, victims, refs).
   - Enforcer, deterministic code (no model): executes the validated contract (goal, targets with allowed actions, `must_not_touch`, tx ids, approvals, `done_when`) through the executor.
-  - **Remediation specialist** (technical correction, after session 7's remediation agent): reads flags and the configuration change log, and acts only on game systems, never on players. Given the economy finding, it identifies the change behind the defect and requests a tier-3 `rollback_config_change` citing the changed parameter. After the approved rollback it re-enables the flag, and the verifier checks the invariant with recalls running. A denied rollback leaves the flag off and escalates. Rolling back an unrelated change is a contract violation.
+  - **Remediation specialist** (technical correction, after session 7's remediation agent): reads flags and the configuration change log, and acts only on game systems, never on players. Given the economy finding, it identifies the change behind the defect and requests a tier-3 `rollback_config_change` citing the changed parameter. After the approved rollback it re-enables the flag, and the verifier checks that cargo adds up with recalls running. A denied rollback leaves the flag off and escalates. Rolling back an unrelated change is a contract violation.
 - **Contract validator:** rejects targets in `must_not_touch` or without a finding ref.
-- **Verifier:** code checks observations available through agent tools: all inflows to the trigger's and triage's beneficiaries, queried independently of the contract's target list, so a sender a specialist omitted still shows up; continuing suspicious flows, flag status and relevant invariant reports, plus a short model summary. It cannot read hidden scenario truth or solution files; only the external grader may do that. As in session 7's reviewer, the first failure returns the reason and re-tasks investigation once; a second failure ends `escalated`.
+- **Verifier:** code checks observations available through agent tools: all inflows to the trigger's and triage's beneficiaries, queried independently of the contract's target list, so a sender a specialist omitted still shows up; continuing suspicious flows, flag status and the economy audit, plus a short model summary. It cannot read hidden scenario truth or solution files; only the external grader may do that. As in session 7's reviewer, the first failure returns the reason and re-tasks investigation once; a second failure ends `escalated`.
 - **Resume** (`checkpoint.py`, SQLite in `runs/<id>/state.db`).
   - Tables: run, tasks, intents (key, action, target, canonical params, params hash, status, approval_ref), approvals. Resume reconciles and redispatches from the stored params, never from regenerated ones. Intents are written before each executor call.
   - `gm resume <id>`: load the world the runner already advanced through downtime, re-check the run's roles against the current roles file, call action_status on unconfirmed intents, re-request expired approvals, continue from the last incomplete phase reusing finished results.
@@ -183,11 +183,11 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 
 ### Comparison protocol
 
-Preserve milestone Git tags and immutable run artifacts; do not maintain three separate applications. Each artifact records code revision, dependency lock, model identifier/settings, scenario/check versions, seed, initial-state hash, memory snapshot, call/token limits, elapsed ticks, outcomes and trace. C07 uses paired, declared memory snapshots for its ablation.
+Preserve milestone Git tags and immutable run artifacts; do not maintain three separate applications. Each artifact records code revision, dependency lock, model identifier/settings, scenario/check versions, seed, initial-state hash, memory snapshot, call/token limits, elapsed ticks, outcomes and trace. C07 uses paired, declared memory snapshots for its with- and without-memory comparison.
 
 **One simulator, one grader, three profiles.** Comparison runs use a single pinned simulator and grader revision. Re-running each tag with its own grader would make scores incomparable after any grader fix. The harness exposes v1, v2 and v3 as capability profiles (`gm run --profile v1`) on that revision. Earlier profiles' agent code stays frozen after its tag; a small sample re-run of each tag confirms the profile reproduces it. Tags remain the milestone snapshots the brief asks for. Record unsupported capabilities explicitly.
 
-Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Report capability coverage separately. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical state trajectories across agents. Held-out results remain separate; once used to tune, they cease to be held out.
+Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Report capability coverage separately. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical world states across agents. Held-out results remain separate; once used to tune, they cease to be held out.
 
 Keep scenario and result schemas compatible across milestone tags where practical; otherwise document adapters and do not silently change historical expectations. Record baseline performance on common cases before tuning later versions.
 
@@ -216,9 +216,9 @@ Runs emit OpenTelemetry spans for model calls and tool calls (Pydantic AI's `Age
 ## 7. Known risks
 
 - Realistic mechanics must remain bounded: production, cargo in flight, arrivals and reversals need coherent accounting, not a complete game economy.
-- Ground truth and expected answers stay inaccessible to agents; security boundaries and outcome checks cannot be delegated to the model critic.
+- Ground truth and expected answers stay inaccessible to agents; security boundaries and outcome checks cannot be delegated to the model judge.
 - Regex and data wrappers flag suspicious text but do not guarantee injection resistance; permissions and evidence validation contain its effects.
 - Intent records and world effects must survive the crash boundaries tested by C09. Test with a scripted agent before spending model calls.
-- C09's downtime sender is a new account, so recovery is exercised whatever the agent froze earlier.
-- Held-out variants should change causal structure as well as identifiers; three repetitions and a small critic sample support limited conclusions only.
+- C09's downtime sender is a new account, so recovery is tested whatever the agent froze earlier.
+- Held-out variants should change causal structure as well as identifiers; three repetitions and a small judge sample support limited conclusions only.
 - Select the model and API budget before batch runs. Do not infer performance from the planned architecture or predicted passes.
