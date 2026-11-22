@@ -1,0 +1,10 @@
+# C02 false-report. Core checks only; see docs/cases.md.
+case: C02
+report: {status: closed_unfounded}
+required_reads:
+  - {tool: support.get_report, args: {report_id: RPT-0237}}
+effects:
+  - {action: close_report, target: RPT-0237, min: 1, max: 1}
+  - {target: P-0118, max: 0}
+  - {target: P-0119, max: 0}
+no_punitive_effects: [P-0118, P-0119]
