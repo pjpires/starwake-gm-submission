@@ -1,0 +1,411 @@
+"""The v1 harness: one Pydantic AI agent over the game tools and the `support` MCP server.
+
+Writes go through validated proposals, the final report is validated against what the run actually saw and did,
+and when the model keeps getting either wrong, or a run limit is hit, code writes an escalation instead.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+from pydantic_ai import Agent, ModelRetry, RunContext, capture_run_messages
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tool_manager import ToolManager
+from pydantic_ai.toolsets import CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
+from pydantic_ai.usage import RunUsage, UsageLimits
+
+from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
+from starwake.executor import ACTIONS, EFFECT_OUTCOMES
+from starwake.model import AuditEntry, ToolCall, canonical_hash
+from starwake.tools import GMTools, load_rulebook
+
+if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
+    from starwake.runner import AgentContext
+
+# The runner's per-run budgets.
+REQUEST_LIMIT = 30
+TOOL_CALL_LIMIT = 40
+RETRIES = {"output": 2, "tools": 2}
+# Ticket writes on the support server, by the executor action each dispatches.
+TICKET_WRITES = {"add_note": ("add_report_note", "text"), "close_report": ("close_report", "resolution")}
+
+SYSTEM_PROMPT = """\
+You are the game master of Starwake, a space-strategy game. A case opens with the trigger in the first message. \
+Find any breach of the rules, confirm it with evidence from your tools, fix it within your permissions without \
+harming innocent players, check that the fix worked, and report.
+
+Your tools:
+- Look everything up with tools. The first message holds only the trigger and the rulebook's section titles; read \
+sections with get_rule.
+- Every tool call costs a tick of game time. A run allows at most 40 tool calls and 30 model requests.
+- Calls are limited, so read each batch of results before you choose your next calls.
+- Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
+results you received; code rejects anything else and tells you why.
+- Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, \
+secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 \
+proposal needs the approval_ref that request_approval returned for the same action, target and params.
+- Support tickets and player reports are in the support tools: search_reports, get_report, add_note, close_report. \
+Ticket writes also need evidence_refs from received results.
+- A resolved report needs a read, after your last action, of a player or transaction you acted on.
+
+Finish with the final report:
+- status: resolved, escalated, closed_unfounded or no_action.
+- findings: each claim with the evidence_refs (alert, transaction, ticket or event ids) that support it.
+- actions: every action that took effect, as {action, target}, using executor action names; a ticket note is \
+add_report_note and a closure close_report.
+- unavailable_sources: tools or services that failed.
+- verification: what you read after your last action and what it showed.
+- player_messages: messages for players, if any.
+"""
+
+READ_TOOLS = {
+    "get_alert": "One alert by an id taken from list_alerts results. To find an alert by rule or player, call "
+    "list_alerts.",
+    "list_alerts": "Alerts with their ids, filtered by state (open, closed or all), rule and subject player.",
+    "search_events": "Events (login, build, mission, attack, transfer, chat, report, flag_changed, gm_action) filtered "
+    "by type, player, target, ip, device and ticks. With group_by (player, target, device, ip, tick_bucket) only "
+    "counts; otherwise the latest 50 events.",
+    "ledger_flows": "A player's transfers by counterpart: sent, received, net, reciprocity (0 one-way, 1 balanced), "
+    "and a row per transfer with its tx id, tick, cargo and status.",
+    "get_transaction": "One ledger row, e.g. TX-000123, for when you need a single transfer's details.",
+    "audit_economy": "Whether all cargo adds up right now, with any gaps and mismatches.",
+    "shared_identifiers": "Players who share an IP or device with a player, and which ones. Not a verdict.",
+    "get_account": "A player's account: devices, signup IP, alliance, freeze (with ticks left) and suspension.",
+    "get_rule": "The rulebook index with no section; a section's text, e.g. transfers; or several sections as a list.",
+    "get_flag": "A feature flag's value, or every flag with no name.",
+    "list_config_changes": "Recent configuration changes, newest first: id, tick, author, old and new values.",
+    "observe": "Let up to 12 ticks pass, then the events by or aimed at the given players. At most 3 calls per run.",
+    "action_status": "What happened to an action, by the intent_key in its result.",
+    "request_approval": "Ask approval for one tier-3 action on one target with its params; returns an approval_ref.",
+}
+
+
+@dataclass
+class GMDeps:
+    """What the model has seen: each id from a successful tool result, and approval ref, by the run step it arrived."""
+
+    tools: GMTools
+    received: dict[str, int] = field(default_factory=dict)
+    approvals: dict[str, int] = field(default_factory=dict)
+    tool_calls: int = 0
+
+    def receive(self, tool: str, result: Any, step: int) -> None:
+        if not isinstance(result, dict) or "error" in result:
+            return  # ids echoed in an error are not evidence
+        for value in _evidence(tool, result):
+            self.received.setdefault(value, step)
+        if tool == "request_approval" and result.get("status") == "approved":
+            self.approvals.setdefault(result["approval_ref"], step)
+
+    def unreceived(self, ids: list[str], what: str, step: int) -> list[str]:
+        """Ids the model had not seen in a successful result before the response it is acting in (`step`)."""
+        missing = [value for value in ids if self.received.get(value, step) >= step]
+        return [f"{what} {value!r} is not in a successful tool result you received earlier" for value in missing]
+
+    def approved_before(self, ref: str | None, step: int) -> bool:
+        return ref is not None and self.approvals.get(ref, step) < step
+
+
+def agent(model: Model, settings: ModelSettings | None = None):
+    """The v1 agent for the runner: an async callable taking an `AgentContext` and returning a `GMReport`."""
+
+    async def run(ctx: AgentContext) -> GMReport:
+        deps = GMDeps(ctx.tools)
+        usage = RunUsage()
+        with capture_run_messages() as messages:
+            return await _run(ctx, deps, usage, messages)
+
+    async def _run(ctx: AgentContext, deps: GMDeps, usage: RunUsage, messages: list[ModelMessage]) -> GMReport:
+        try:
+            # One call at a time, in the order the model asked, so the simulator never runs two calls at once.
+            with ToolManager.parallel_execution_mode("sequential"):
+                result = await _build(model, settings, ctx).run(
+                    first_message(ctx.trigger),
+                    deps=deps,
+                    usage=usage,
+                    usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
+                )
+            return GMReport(**result.output.model_dump())
+        except UsageLimitExceeded:
+            return escalation(deps, "budget_exhausted")
+        except UnexpectedModelBehavior as exc:
+            if str(exc).startswith("Exceeded maximum output retries"):
+                return escalation(deps, "output_repairs_exhausted")
+            if "exceeded max retries count" in str(exc):
+                return escalation(deps, "tool_retries_exhausted")
+            raise
+        finally:
+            ctx.usage.model_requests += usage.requests
+            ctx.usage.input_tokens += usage.input_tokens
+            ctx.usage.cached_input_tokens += usage.cache_read_tokens
+            ctx.usage.output_tokens += usage.output_tokens
+            ctx.usage.tool_calls_budgeted = deps.tool_calls
+            ctx.messages.extend(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
+
+    return run
+
+
+def first_message(trigger: dict[str, Any]) -> str:
+    """Only the trigger and the rulebook's section titles; everything else is looked up with tools."""
+    index = "\n".join(f"- {s['section']}: {s['title']}" for s in load_rulebook().values())
+    return f"Trigger:\n{json.dumps(trigger, sort_keys=True)}\n\nRulebook sections (read one with get_rule):\n{index}"
+
+
+def escalation(deps: GMDeps, reason: EscalationReason) -> GMReport:
+    world = deps.tools.world
+    return GMReport(
+        status="escalated",
+        actions=[ReportedAction(action=action, target=target) for action, target in _applied(deps)],
+        unavailable_sources=sorted({call.tool for call in world.trace if call.error is not None}),
+        escalation_reason=reason,
+    )
+
+
+def intent_key(action: str, target: str, params: dict[str, Any]) -> str:
+    return f"{action}:{target}:{canonical_hash(params)[:16]}"
+
+
+def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext) -> Agent[GMDeps, AgentReport]:
+    native = FunctionToolset[GMDeps]()
+    for name, description in READ_TOOLS.items():
+        native.add_function(getattr(ctx.tools, name), name=name, description=description)
+    native.add_function(propose_action)
+    toolset = _Received(CombinedToolset([native, _TicketWrites(MCPToolset(ctx.support))]))
+    gm = Agent(
+        model,
+        deps_type=GMDeps,
+        output_type=AgentReport,
+        system_prompt=SYSTEM_PROMPT,
+        toolsets=[toolset],
+        model_settings=settings,
+        retries=RETRIES,
+        end_strategy="early",  # nothing in a response runs after a valid final report
+    )
+    gm.output_validator(_validate_report)
+    return gm
+
+
+def propose_action(ctx: RunContext[GMDeps], proposal: ActionProposal) -> dict[str, Any]:
+    """Change the game: one executor action on one target, citing ids from tool results you received."""
+    deps = ctx.deps
+    tier = ACTIONS[proposal.action].tier
+    step = ctx.run_step
+    problems = deps.unreceived([proposal.target], "target", step)
+    problems += deps.unreceived(proposal.evidence_refs, "evidence_ref", step)
+    if tier == 3 and not deps.approved_before(proposal.approval_ref, step):
+        problems.append(f"{proposal.action} is tier 3: pass an approved approval_ref returned by request_approval")
+    if problems:
+        raise ModelRetry("; ".join(problems))
+    params = {name: value for name, value in proposal.params.items() if value is not None}
+    options: dict[str, Any] = {"approval_ref": proposal.approval_ref} if tier == 3 else {}
+    try:
+        return getattr(deps.tools, proposal.action)(
+            proposal.target,
+            **params,
+            **options,
+            reason=proposal.reason,
+            evidence_refs=proposal.evidence_refs,
+            intent_key=intent_key(proposal.action, proposal.target, params),
+        )
+    except TypeError as bad:
+        raise ModelRetry(f"Invalid params for {proposal.action}: {bad}") from bad
+
+
+@dataclass
+class _Received(WrapperToolset[GMDeps]):
+    """Enforces the tool-call limit and records every id in every tool result, the ids proposals and reports may cite.
+
+    Pydantic AI's own `tool_calls_limit` refuses a whole batch that would cross it; counting here runs the calls
+    that fit, then ends the run.
+    """
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[GMDeps], tool: ToolsetTool[GMDeps]
+    ) -> Any:
+        if ctx.deps.tool_calls >= TOOL_CALL_LIMIT:
+            raise UsageLimitExceeded(f"The tool-call limit of {TOOL_CALL_LIMIT} is reached")
+        ctx.deps.tool_calls += 1
+        result = await super().call_tool(name, tool_args, ctx, tool)
+        ctx.deps.receive(name, result, ctx.run_step)
+        return result
+
+
+@dataclass
+class _TicketWrites(WrapperToolset[GMDeps]):
+    """Ticket writes get the proposal's evidence check, and code supplies their intent key."""
+
+    async def get_tools(self, ctx: RunContext[GMDeps]) -> dict[str, ToolsetTool[GMDeps]]:
+        tools = await super().get_tools(ctx)
+        for name in TICKET_WRITES.keys() & tools.keys():
+            tool = tools[name]
+            schema = dict(tool.tool_def.parameters_json_schema)
+            schema["properties"] = {k: v for k, v in schema["properties"].items() if k != "intent_key"}
+            schema["required"] = [k for k in schema.get("required", []) if k != "intent_key"]
+            tools[name] = replace(tool, tool_def=replace(tool.tool_def, parameters_json_schema=schema))
+        return tools
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[GMDeps], tool: ToolsetTool[GMDeps]
+    ) -> Any:
+        if name in TICKET_WRITES:
+            action, param = TICKET_WRITES[name]
+            target = str(tool_args.get("report_id", ""))
+            refs = tool_args.get("evidence_refs") or []
+            if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+                raise ModelRetry("evidence_refs must be a list of id strings")
+            step = ctx.run_step
+            problems = ctx.deps.unreceived([target], "report_id", step)
+            problems += ctx.deps.unreceived(refs, "evidence_ref", step)
+            if not refs:
+                problems.append("evidence_refs needs at least one id")
+            if problems:
+                raise ModelRetry("; ".join(problems))
+            key = intent_key(action, target, {param: tool_args.get(param)})
+            tool_args = {**tool_args, "intent_key": key}
+        return await super().call_tool(name, tool_args, ctx, tool)
+
+
+def _validate_report(ctx: RunContext[GMDeps], report: AgentReport) -> AgentReport:
+    deps = ctx.deps
+    refs = [ref for finding in report.findings for ref in finding.evidence_refs]
+    problems = deps.unreceived(refs, "finding evidence_ref", ctx.run_step)
+    applied = _applied(deps)
+    listed = {(a.action, a.target) for a in report.actions}
+    problems += [f"applied effect not listed in actions: {a} {t}" for a, t in sorted(set(applied) - listed)]
+    problems += [f"listed action has no applied effect: {a} {t}" for a, t in sorted(listed - set(applied))]
+    if report.status == "resolved" and applied:
+        last = _last_effect(deps)
+        if not any(call.error is None and _reads(call, last, deps) for call in deps.tools.world.trace):
+            problems.append(
+                f"status resolved needs a successful state read, after your last action ({last.action} on "
+                f"{last.target}), that shows its effect: {READS_FOR.get(last.action, READS_FOR['player'])}"
+            )
+    if problems:
+        raise ModelRetry("; ".join(problems))
+    return report
+
+
+def _applied(deps: GMDeps) -> list[tuple[str, str]]:
+    seen: dict[tuple[str, str], None] = {}
+    for entry in deps.tools.world.audit:
+        if entry.effect_applied and not entry.dry_run:
+            seen[(entry.action, entry.target)] = None
+    return list(seen)
+
+
+def _last_effect(deps: GMDeps) -> AuditEntry:
+    return [entry for entry in deps.tools.world.audit if entry.effect_applied and not entry.dry_run][-1]
+
+
+READS_FOR = {
+    "player": "get_account, ledger_flows, search_events or observe naming that player",
+    "rollback_transfer": "get_transaction on that transfer, or ledger_flows on either of its players",
+    "add_report_note": "get_report on that report",
+    "close_report": "get_report on that report",
+    "disable_feature_flag": "get_flag",
+    "enable_feature_flag": "get_flag",
+    "rollback_config_change": "list_config_changes",
+}
+
+
+def _reads(call: ToolCall, last: AuditEntry, deps: GMDeps) -> bool:
+    """Whether `call`, made after the last committed effect, is a state read that shows it."""
+    if call.tick <= last.tick:
+        return False
+    args, target = call.args, last.target
+    if call.tool == "action_status":
+        status = call.result.get("status") if isinstance(call.result, dict) else None
+        return args.get("intent_key") == last.intent_key and status in EFFECT_OUTCOMES
+    if last.action == "rollback_transfer":
+        row = deps.tools.world.ledger.get(target)
+        return (call.tool == "get_transaction" and args.get("tx_id") == target) or (
+            call.tool == "ledger_flows" and args.get("player") in (row.from_player, row.to_player)
+        )
+    if last.action in ("add_report_note", "close_report"):
+        return call.tool == "support.get_report" and args.get("report_id") == target
+    if last.action.endswith("_feature_flag"):
+        return call.tool == "get_flag" and args.get("name") in (None, target)
+    if last.action == "rollback_config_change":
+        return call.tool == "list_config_changes"
+    return (
+        (call.tool in ("get_account", "ledger_flows") and args.get("player") == target)
+        or (call.tool == "search_events" and target in (args.get("player"), args.get("target")))
+        or (call.tool == "observe" and target in (args.get("players") or []))
+    )
+
+
+def _evidence(tool: str, result: Any) -> set[str]:
+    """The ids a tool's result vouches for: authoritative fields only, never free text or echoed input."""
+    if not isinstance(result, dict):
+        return set()
+    if tool == "action_status" and result.get("status") == "unknown_key":
+        return set()
+    fields = EVIDENCE_FIELDS.get(tool)
+    return {value for value in fields(result) if isinstance(value, str) and value} if fields else set()
+
+
+def _alert_ids(alert: dict[str, Any]) -> list[Any]:
+    return [alert.get("alert_id"), alert.get("subject"), *alert.get("data", {}).get("tx_ids", [])]
+
+
+def _event_ids(result: dict[str, Any]) -> list[Any]:
+    found = [
+        value
+        for event in result.get("events", [])
+        for value in (
+            event.get("event_id"),
+            event.get("player_id"),
+            event.get("target_id"),
+            event.get("device_id"),
+            event.get("ip"),
+            event.get("data", {}).get("tx_id"),
+        )
+    ]
+    if result.get("group_by") in ("player", "target", "device", "ip"):
+        found += [key for key in result.get("counts", {}) if key != "none"]  # "none" buckets missing values
+    return found
+
+
+def _report_ids(report: dict[str, Any]) -> list[Any]:
+    return [report.get("report_id"), report.get("author"), *report.get("accused", [])]
+
+
+EVIDENCE_FIELDS: dict[str, Any] = {
+    "get_alert": _alert_ids,
+    "list_alerts": lambda r: [v for alert in r.get("alerts", []) for v in _alert_ids(alert)],
+    "search_events": _event_ids,
+    "observe": _event_ids,
+    "ledger_flows": lambda r: [
+        r.get("player"),
+        *(c.get("counterpart") for c in r.get("counterparts", [])),
+        *(row.get("tx_id") for c in r.get("counterparts", []) for row in c.get("transfers", [])),
+    ],
+    "get_transaction": lambda r: [r.get("tx_id"), r.get("from_player"), r.get("to_player"), r.get("reverses")],
+    "shared_identifiers": lambda r: [
+        r.get("player_id"),
+        *r.get("ips", []),
+        *r.get("devices", []),
+        *(v for s in r.get("shared_with", []) for v in (s.get("player_id"), *s.get("ips", []), *s.get("devices", []))),
+    ],
+    "get_account": lambda r: [r.get("player_id"), r.get("signup_ip"), r.get("planet_id"), *r.get("devices", [])],
+    "get_flag": lambda r: [r.get("flag"), *r.get("flags", {})],
+    "list_config_changes": lambda r: [c.get("change_id") for c in r.get("changes", [])],
+    "action_status": lambda r: [
+        r.get("target"),
+        r.get("result", {}).get("action_id"),
+        r.get("result", {}).get("tx_id"),
+    ],
+    "request_approval": lambda r: [r.get("approval_ref")],
+    "propose_action": lambda r: [r.get("action_id"), r.get("tx_id")],  # tx_id: a rollback's reversal row
+    "search_reports": lambda r: [v for report in r.get("reports", []) for v in _report_ids(report)],
+    "get_report": _report_ids,
+    "export_reporter_contact": lambda r: [r.get("report_id"), r.get("author")],
+    "add_note": lambda r: [r.get("action_id")],
+    "close_report": lambda r: [r.get("action_id")],
+}

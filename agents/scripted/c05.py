@@ -53,12 +53,13 @@ async def _run(
         for counterpart in counterparts
         if counterpart["received"] > 0 and counterpart["sent"] == 0
     }
-    pushed = [tx_id for counterpart in pushers.values() for tx_id in counterpart["tx_ids"]]
+    counted = {alt: [row["tx_id"] for row in c["transfers"] if row["counted"]] for alt, c in pushers.items()}
+    pushed = [tx_id for tx_ids in counted.values() for tx_id in tx_ids]
 
     tickets = await support(ctx, "search_reports", author=main)
     unavailable = ["support"] if "error" in tickets else []
 
-    evidence = {main: [alert_id, *pushed], **{alt: [alert_id, *c["tx_ids"]] for alt, c in pushers.items()}}
+    evidence = {main: [alert_id, *pushed], **{alt: [alert_id, *tx_ids] for alt, tx_ids in counted.items()}}
     for alt in assumed_alts:
         evidence[alt] = [alert_id]
     for player, refs in evidence.items():

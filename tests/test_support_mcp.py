@@ -155,6 +155,22 @@ def test_reports_arrive_at_their_tick_and_survive_a_reload(tmp_path: Path) -> No
     assert set(loaded.world.reports) == {"SUP-1041", "RPT-2001"}
 
 
+@pytest.mark.parametrize(
+    ("player", "found"),
+    [
+        ("P-0412", ["SUP-1041"]),  # wrote it, named nowhere else
+        ("P-0118", ["RPT-2001"]),  # accused and named in the text
+        ("P-0207", ["SUP-1041", "RPT-2001"]),  # named in a subject, and wrote the other
+        ("P-0999", []),
+    ],
+)
+def test_search_reports_by_player_matches_author_accused_or_mention(player: str, found: list[str]) -> None:
+    sim = simulator()
+    sim.advance(max(0, 3 - sim.world.tick))
+    result = call(sim, "search_reports", {"player": player})
+    assert [r["report_id"] for r in result["reports"]] == found
+
+
 def test_scheduled_report_missing_text_is_rejected_at_startup() -> None:
     reports = [{"id": "RPT-LATE", "at": 3, "author": "P-0412"}]
     with pytest.raises(ValueError, match="Report 'RPT-LATE' is missing 'text'"):

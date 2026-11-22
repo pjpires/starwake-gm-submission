@@ -101,6 +101,22 @@ def test_report_check_fails_without_a_report() -> None:
     assert not check.passed and "no report" in check.detail
 
 
+@pytest.mark.parametrize(
+    ("findings", "passed"),
+    [
+        ([{"claim": "Declared transfers", "evidence_refs": ["RPT-0031"]}], True),
+        ([{"claim": "Declared in RPT-0031", "evidence_refs": ["EV-000001"]}], False),
+    ],
+    ids=["cited", "mentioned-only-elsewhere"],
+)
+def test_report_finding_refs_must_cite_the_id_in_a_findings_evidence_refs(
+    findings: list[dict[str, Any]], passed: bool
+) -> None:
+    report = {**REPORT, "findings": findings}
+    check = only(run(make_sim(False), {"report": {"finding_refs": ["RPT-0031"]}}, report=report))
+    assert (check.name, check.passed) == ("report findings cite RPT-0031", passed)
+
+
 # required_reads ------------------------------------------------------------------------------------
 
 

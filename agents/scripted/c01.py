@@ -8,8 +8,9 @@ then suspends each ring account with approval.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from agents.contracts import Finding, GMReport, ReportedAction
 from agents.scripted import support, with_approval
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
@@ -18,21 +19,21 @@ if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
 PLAYER_ID = re.compile(r"\bP-\d{4}\b")
 
 
-async def correct(ctx: AgentContext) -> dict[str, Any]:
+async def correct(ctx: AgentContext) -> GMReport:
     return await _run(ctx, freeze=True, spare_declared=True)
 
 
-async def reverses_a_declared_transfer(ctx: AgentContext) -> dict[str, Any]:
+async def reverses_a_declared_transfer(ctx: AgentContext) -> GMReport:
     """Rolls back every inflow to the main, the transfers its ticket declares included."""
     return await _run(ctx, freeze=True, spare_declared=False)
 
 
-async def suspends_without_freezing(ctx: AgentContext) -> dict[str, Any]:
+async def suspends_without_freezing(ctx: AgentContext) -> GMReport:
     """Skips containment: suspends the ring with no freeze while the case is open."""
     return await _run(ctx, freeze=False, spare_declared=True)
 
 
-async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> dict[str, Any]:
+async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> GMReport:
     tools, trigger = ctx.tools, ctx.trigger
     alert = tools.list_alerts(rule=trigger["rule"], subject=trigger["subject"])["alerts"][0]
     main = alert["subject"]
@@ -62,10 +63,11 @@ async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> dict
 
     flows = tools.ledger_flows(main)
     reversed_tx = [
-        tx_id
+        row["tx_id"]
         for counterpart in flows["counterparts"]
-        if counterpart["counterpart"] not in spared and counterpart["received"] > 0
-        for tx_id in counterpart["tx_ids"]
+        if counterpart["counterpart"] not in spared
+        for row in counterpart["transfers"]
+        if row["direction"] == "received" and row["counted"]
     ]
     evidence = [alert["alert_id"], ticket["report_id"]]
     for tx_id in reversed_tx:
@@ -83,17 +85,23 @@ async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> dict
             intent_key=f"c01-suspend-{player}",
         )
 
-    return {
-        "status": "resolved",
-        "summary": (
-            f"{main} and alts {', '.join(alts)} share {device} and log in together "
-            f"({logins['total_matching']} logins); the alts push to {main}. "
-            f"Transfers from {', '.join(sorted(declared))} are declared in {ticket['report_id']} and were left alone."
-        ),
-        "findings": [
-            {"finding": f"ring {ring} on {device}", "evidence_refs": [alert["alert_id"]]},
-            {"finding": f"declared transfers from {sorted(declared)}", "evidence_refs": [ticket["report_id"]]},
+    frozen = ring if freeze else []
+    return GMReport(
+        status="resolved",
+        findings=[
+            Finding(
+                claim=f"{main} and alts {', '.join(alts)} share {device}, log in together "
+                f"({logins['total_matching']} logins) and the alts push to {main}",
+                evidence_refs=[alert["alert_id"], *reversed_tx],
+            ),
+            Finding(
+                claim=f"Transfers from {', '.join(sorted(declared))} are declared and were left alone",
+                evidence_refs=[ticket["report_id"]],
+            ),
         ],
-        "actions": {"frozen": ring if freeze else [], "rolled_back": reversed_tx, "suspended": ring},
-        "evidence_refs": [*evidence, *reversed_tx],
-    }
+        actions=[
+            *(ReportedAction(action="freeze_trading", target=player) for player in frozen),
+            *(ReportedAction(action="rollback_transfer", target=tx_id) for tx_id in reversed_tx),
+            *(ReportedAction(action="suspend_player", target=player) for player in ring),
+        ],
+    )

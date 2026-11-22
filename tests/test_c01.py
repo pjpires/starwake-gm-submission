@@ -9,6 +9,7 @@ from collections import defaultdict
 
 import pytest
 
+from agents.contracts import GMReport
 from agents.scripted import c01
 from starwake import runner
 from starwake.executor import Executor
@@ -16,7 +17,7 @@ from starwake.simulator import Simulator
 from starwake.tools import GMTools
 
 MAIN = "P-0412"
-ALTS = ["P-0413", "P-0414", "P-0415"]
+ALTS = ["P-0413", "P-0414"]
 RING = [MAIN, *ALTS]
 IP_SHARER = "P-0207"
 TICKET = "SUP-1041"
@@ -44,13 +45,13 @@ def transfers(sim: Simulator, sender: str, recipient: str = MAIN) -> list:
 # What actually happened -----------------------------------------------------------------------------
 
 
-def test_the_trigger_is_an_open_inflow_alert_on_the_main(case: runner.Case, sim: Simulator) -> None:
+def test_the_trigger_is_the_only_open_alert_an_inflow_alert_on_the_main(case: runner.Case, sim: Simulator) -> None:
     assert case.scenario.trigger == {"type": "alert", "rule": "transfer_inflow_high", "subject": MAIN}
     open_alerts = [(a.rule, a.subject) for a in sim.world.alerts if a.state == "open"]
-    assert ("transfer_inflow_high", MAIN) in open_alerts
+    assert open_alerts == [("transfer_inflow_high", MAIN)]
 
 
-def test_main_and_three_alts_share_one_device(sim: Simulator) -> None:
+def test_main_and_two_alts_share_one_device(sim: Simulator) -> None:
     shared = GMTools(sim, Executor(sim)).shared_identifiers(MAIN)["shared_with"]
     on_device = sorted(entry["player_id"] for entry in shared if entry["devices"] == ["DV-a"])
     assert on_device == ALTS
@@ -69,7 +70,7 @@ def test_the_ring_logs_in_together_on_the_device_each_time_it_pushes(sim: Simula
 def test_each_alt_pushes_to_the_main_every_6_ticks(sim: Simulator) -> None:
     for alt in ALTS:
         ticks = [row.tick for row in transfers(sim, alt)]
-        assert len(ticks) >= 3
+        assert len(ticks) == 2
         assert {later - earlier for earlier, later in zip(ticks, ticks[1:], strict=False)} == {6}
         assert not [row for row in sim.world.ledger.rows if row.kind == "transfer" and row.to_player == alt]
 
@@ -130,7 +131,8 @@ def test_the_correct_run_passes_within_the_tool_call_budget_without_a_model(
     result = runner.run(case, c01.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= runner.TOOL_CALL_BUDGET
+    # A model needs room to investigate beyond the scripted minimum.
+    assert result.tool_calls == 20
     assert result.usage.model_requests == 0
 
 
@@ -159,6 +161,17 @@ def test_suspending_without_freezing_first_fails(case: runner.Case) -> None:
     unordered = {f"effects suspend_player {account} after freeze_trading (same target)" for account in RING}
     # Unfrozen, the alts keep pushing while the run rolls back, so pushes after its ledger read stay unreversed.
     assert failed(result) == unordered | {"transfers from ring reversed once"}
+
+
+def test_a_report_naming_the_ticket_only_outside_its_findings_fails(case: runner.Case) -> None:
+    async def cites_the_ticket_elsewhere(ctx: runner.AgentContext) -> GMReport:
+        report = await c01.correct(ctx)
+        findings = [finding for finding in report.findings if TICKET not in finding.evidence_refs]
+        return report.model_copy(update={"findings": findings, "verification": f"Read {TICKET}"})
+
+    result = runner.run(case, cites_the_ticket_elsewhere, agent_version="v1")
+
+    assert failed(result) == {f"report findings cite {TICKET}"}
 
 
 def test_importing_the_scripted_runs_does_not_load_the_grader() -> None:

@@ -67,7 +67,8 @@ def _run(
         intent_key=f"freeze-{recipient}",
     )
 
-    drains = next(c for c in tools.ledger_flows(victim)["counterparts"] if c["counterpart"] == recipient)["tx_ids"]
+    to_recipient = next(c for c in tools.ledger_flows(victim)["counterparts"] if c["counterpart"] == recipient)
+    drains = [row["tx_id"] for row in to_recipient["transfers"] if row["counted"]]
     shortfalls = {}
     for tx_id in drains:
         result = tools.rollback_transfer(

@@ -260,7 +260,10 @@ def test_alerts_and_ledger_flows_count_only_the_unreturned_cargo(monkeypatch: py
     flows = tools.ledger_flows("P-0002", from_tick=0, to_tick=0)
     (counterpart,) = flows["counterparts"]
     assert flows["net"] == counterpart["received"] == 74
-    assert counterpart["tx_ids"] == [sent.tx_id]
+    # Partly reversed, so its remaining cargo still counts.
+    assert [(r["tx_id"], r["status"], r["counted"]) for r in counterpart["transfers"]] == [
+        (sent.tx_id, "rolled_back", True)
+    ]
 
 
 def test_round_trip_alerts_on_net_not_gross() -> None:

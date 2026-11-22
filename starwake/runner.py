@@ -42,8 +42,11 @@ class Usage:
     """What the agent spent on models; an agent that calls a model records each request here."""
 
     model_requests: int = 0
-    input_tokens: int = 0
+    input_tokens: int = 0  # includes cached_input_tokens
+    cached_input_tokens: int = 0
     output_tokens: int = 0
+    # Tool calls counted against the budget, rejected ones included; None when the agent does not count them.
+    tool_calls_budgeted: int | None = None
 
 
 @dataclass
@@ -52,6 +55,8 @@ class AgentContext:
     tools: GMTools
     support: Client
     usage: Usage = field(default_factory=Usage)
+    # A model agent's requests and responses, as JSON, in order.
+    messages: list[dict[str, Any]] = field(default_factory=list)
 
 
 Agent = Callable[[AgentContext], Awaitable[Any]]
@@ -64,6 +69,7 @@ class RunResult:
     report: Any
     usage: Usage
     error: str | None = None
+    messages: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def tool_calls(self) -> int:
@@ -100,4 +106,4 @@ async def run_async(case: Case, agent: Agent, *, agent_version: str) -> RunResul
     graded = grader.grade(sim, case.checks, agent_version=agent_version, report=report)
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))
-    return RunResult(graded, trace, report, usage, error=error)
+    return RunResult(graded, trace, report, usage, error=error, messages=ctx.messages)

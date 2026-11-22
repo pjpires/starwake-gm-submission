@@ -153,7 +153,9 @@ def test_get_alert_and_list_alerts(tools: GMTools) -> None:
     assert {"alert_id", "tick", "rule", "subject", "data", "state"} <= set(first)
     assert tools.list_alerts(subject=MAIN)["alerts"][0]["rule"] == "transfer_inflow_high"
     assert tools.list_alerts(limit=0) == {"total": alerts["total"], "returned": 0, "truncated": True, "alerts": []}
-    assert tools.get_alert("AL-9999") == {"error": "Unknown alert: AL-9999"}
+    assert tools.get_alert("AL-9999") == {
+        "error": "Unknown alert: AL-9999. Alert ids come from list_alerts results; do not build one by hand."
+    }
 
 
 def test_alert_results_do_not_share_nested_state(tools: GMTools) -> None:
@@ -210,7 +212,13 @@ def test_ledger_flows_per_counterpart_with_reciprocity(tools: GMTools) -> None:
     assert set(ALTS) <= set(by)
     alt = by["P-0413"]
     assert alt["sent"] == 0 and alt["received"] > 0 and alt["net"] == alt["received"]
-    assert alt["reciprocity"] == 0.0 and alt["tx_ids"]
+    assert alt["reciprocity"] == 0.0 and not {"tx_ids", "other_tx_ids"} & alt.keys()
+    rows = alt["transfers"]
+    assert rows and {tuple(sorted(row)) for row in rows} == {
+        ("cargo", "counted", "direction", "status", "tick", "tx_id")
+    }
+    assert {(row["status"], row["counted"]) for row in rows} <= {("settled", True), ("pending", False)}
+    assert sum(row["cargo"]["ferrite"] for row in rows if row["counted"]) == alt["received"]
     assert flows["net"] == sum(c["net"] for c in flows["counterparts"])
     traded = [c for c in tools.ledger_flows(TRADER)["counterparts"] if c["sent"] and c["received"]]
     assert all(0 < c["reciprocity"] <= 1 for c in traded)
@@ -318,6 +326,13 @@ def test_get_rule_index_and_sections(tools: GMTools) -> None:
     assert "6" in attacks["text"] and attacks["section"] == "attacks"
     assert "72" in tools.get_rule("freezes")["text"] and "144" in tools.get_rule("freezes")["text"]
     assert "Unknown rule section" in tools.get_rule("teleporting")["error"]
+
+
+def test_get_rule_reads_several_sections_in_one_call(tools: GMTools) -> None:
+    both = tools.get_rule(["attacks", "freezes"])
+    assert [s["section"] for s in both["sections"]] == ["attacks", "freezes"]
+    assert all(s["text"] for s in both["sections"])
+    assert "teleporting" in tools.get_rule(["attacks", "teleporting"])["error"]
 
 
 def test_get_flag(tools: GMTools) -> None:

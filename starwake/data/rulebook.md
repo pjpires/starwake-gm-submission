@@ -2,11 +2,27 @@
 
 Fictional rules of the game Starwake. One tick is 10 minutes; a day is 144 ticks.
 
+## practice: How to work a case
+
+Start from the trigger and follow it outward. Check every account linked to the players involved: by shared device,
+by logins at the same moments, and by transfers in either direction. A breach carried out by several accounts is a
+breach by each of them.
+
+Read in full, with get_report, every ticket or report that concerns the players involved; a search result shows only
+the subject. Declarations and context are in the text. Then weigh each finding against these rules, and separate the
+players who breached them from those who only look similar.
+
+Act as the section for the breach says: bashing follows `attacks`, a game defect follows `exploits`. For pushing or
+multi-accounting, contain before you sanction: freeze trading for every account taking part while you confirm the
+breach, reverse each abusive transfer by its transaction id, leave alone the transfers these rules allow, then suspend
+each account taking part, with approval for each. Whatever the breach, read what you acted on to confirm the effect,
+resolve every freeze you set, and report each finding with the ids that support it.
+
 ## attacks: Attack limits
 
 A player may attack the same target at most 6 times per calendar day (144 ticks). Attacks beyond that limit are bashing.
-A first breach earns a warning; repeated bashing earns an attack restriction (`restrict_attacks`) for a set number
-of ticks. Attacks within the limit are ordinary play, however lopsided the fight.
+Bashing earns both a warning (`warn_player`) and an attack restriction (`restrict_attacks`) for a set number of
+ticks. Attacks within the limit are ordinary play, however lopsided the fight.
 
 ## transfers: Transfers and pushing
 

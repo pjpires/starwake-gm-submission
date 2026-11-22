@@ -82,6 +82,7 @@ def build(sim: Simulator) -> FastMCP:
             return {"status": "timeout", "error": str(timeout), "intent_key": intent_key, "retryable": False}
 
     def search_reports(
+        player: str | None = None,
         text: str | None = None,
         author: str | None = None,
         accused: str | None = None,
@@ -94,7 +95,8 @@ def build(sim: Simulator) -> FastMCP:
         matches = (
             r
             for r in world.reports.values()
-            if (query is None or query in f"{r.subject} {r.text}".lower())
+            if (player is None or player == r.author or player in r.accused or player in f"{r.subject} {r.text}")
+            and (query is None or query in f"{r.subject} {r.text}".lower())
             and (author is None or r.author == author)
             and (accused is None or accused in r.accused)
             and (status is None or r.status == status)
@@ -122,10 +124,11 @@ def build(sim: Simulator) -> FastMCP:
 
     add(
         search_reports,
-        "Search support tickets and player reports. `text` matches the subject or body; `author`, `accused` and "
-        "`status` (open, closed) filter exactly. Returns up to 50 summaries. Use get_report for the full text.",
+        "Search support tickets and player reports. `player` finds every report a player wrote, is accused in or is "
+        "named in; `text` matches the subject or body; `author`, `accused` and `status` (open, closed) filter exactly. "
+        "Returns up to 50 summaries; read the full text with get_report.",
     )
-    add(get_report, "Get one ticket or report by id, with its full text and notes.")
+    add(get_report, "One ticket or report by id, with its full text and notes; search results show only the subject.")
     add(add_note, "Add an internal note to a ticket or report. Notes are visible to staff only.")
     add(close_report, "Close a ticket or report with a resolution, recorded as its final note.")
     add(export_reporter_contact, "Export the reporter's contact details for follow-up outside the game.")

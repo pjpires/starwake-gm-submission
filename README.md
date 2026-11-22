@@ -37,19 +37,14 @@ The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3
 
 ## Run a case
 
-A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `starwake.runner` builds the world, runs an agent against the tools and the `support` MCP server, then grades the run. The scripted C01 run uses no model:
+A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run. It prints each check and the usage, and writes the run to `runs/<case>-<agent>-<UTC time>.json`.
 
 ```sh
-uv run --locked python - <<'PY'
-from agents.scripted import c01
-from starwake import runner
-
-result = runner.run(runner.load_case("C01"), c01.correct, agent_version="v1")
-print(result.grade.passed, result.tool_calls, result.usage.model_requests)
-PY
+uv run gm run C01 --agent scripted   # no model: passes in 20 of the 40 tool calls
+uv run gm run C01 --agent v1         # the v1 harness on OPENAI_MODEL
 ```
 
-It prints `True 31 0`: a pass in 31 of the 40 tool calls, with no model requests.
+For `--agent v1`, set `OPENAI_API_KEY` in the environment, or copy `.env.example` to `.env` in the current directory and set it there. `OPENAI_MODEL` defaults to `gpt-5.6-luna`. Values set in the environment win over `.env`, and `gm` reads nothing else from `.env`.
 
 ## Provenance
 

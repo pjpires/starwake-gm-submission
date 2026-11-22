@@ -50,7 +50,9 @@ class GMTools:
             for alert in self.world.alerts:
                 if alert.alert_id == alert_id:
                     return _alert(alert)
-            raise KeyError(f"Unknown alert: {alert_id}")
+            raise KeyError(
+                f"Unknown alert: {alert_id}. Alert ids come from list_alerts results; do not build one by hand."
+            )
 
         return self.sim.call("get_alert", {"alert_id": alert_id}, fn)
 
@@ -136,17 +138,15 @@ class GMTools:
         return self.sim.call("search_events", args, fn)
 
     def ledger_flows(self, player: str, from_tick: int | None = None, to_tick: int | None = None) -> dict[str, Any]:
-        """Delivered cargo between `player` and each counterpart, by departure tick.
+        """Delivered cargo between `player` and each counterpart, by departure tick, with a row per transfer.
 
-        `reciprocity` is the smaller direction over the larger (0 one-way, 1 balanced).
-        `other_tx_ids` lists transfers whose status excludes them from the totals.
+        `reciprocity` is the smaller direction over the larger (0 one-way, 1 balanced). Each transfer row says whether
+        it is `counted` in the totals: settled, or partly rolled back with cargo left delivered.
         """
 
         def fn() -> dict[str, Any]:
             self.world.player(player)
-            pairs: dict[str, dict[str, Any]] = defaultdict(
-                lambda: {"sent": 0, "received": 0, "tx_ids": [], "other_tx_ids": {}}
-            )
+            pairs: dict[str, dict[str, Any]] = defaultdict(lambda: {"sent": 0, "received": 0, "transfers": []})
             rows = self.world.ledger.rows
             rollbacks = {row.reverses: row.cargo for row in rows if row.kind == "rollback"}
             for row in rows:
@@ -157,11 +157,19 @@ class GMTools:
                 outgoing = row.from_player == player
                 pair = pairs[row.to_player if outgoing else row.from_player]
                 cargo = transport.delivered_cargo(row, rollbacks.get(row.tx_id))
-                if cargo is None or (row.status == "rolled_back" and cargo.total() == 0):
-                    pair["other_tx_ids"][row.tx_id] = row.status
-                    continue
-                pair["sent" if outgoing else "received"] += cargo.total()
-                pair["tx_ids"].append(row.tx_id)
+                counted = cargo is not None and cargo.total() > 0
+                if counted:
+                    pair["sent" if outgoing else "received"] += cargo.total()
+                pair["transfers"].append(
+                    {
+                        "tx_id": row.tx_id,
+                        "tick": row.tick,
+                        "direction": "sent" if outgoing else "received",
+                        "cargo": {name: amount for name, amount in row.cargo.to_dict().items() if amount},
+                        "status": row.status,
+                        "counted": counted,
+                    }
+                )
             counterparts = []
             for counterpart, pair in pairs.items():
                 sent, received = pair["sent"], pair["received"]
@@ -275,16 +283,18 @@ class GMTools:
 
     # Rules, flags and configuration ------------------------------------------------------------------
 
-    def get_rule(self, section: str | None = None) -> dict[str, Any]:
-        """The rulebook index without `section`, else that section's text."""
+    def get_rule(self, section: str | list[str] | None = None) -> dict[str, Any]:
+        """The rulebook index without `section`, that section's text for one, or `sections` for a list."""
 
         def fn() -> dict[str, Any]:
             rulebook = load_rulebook()
             if section is None:
                 return {"sections": [{"section": s["section"], "title": s["title"]} for s in rulebook.values()]}
-            if section not in rulebook:
-                return {"error": f"Unknown rule section: {section}; sections: {list(rulebook)}"}
-            return rulebook[section]
+            wanted = [section] if isinstance(section, str) else list(section)
+            unknown = [name for name in wanted if name not in rulebook]
+            if unknown:
+                return {"error": f"Unknown rule section: {', '.join(unknown)}; sections: {list(rulebook)}"}
+            return rulebook[section] if isinstance(section, str) else {"sections": [rulebook[n] for n in wanted]}
 
         return self.sim.call("get_rule", {"section": section}, fn)
 
