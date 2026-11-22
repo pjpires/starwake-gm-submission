@@ -4,7 +4,7 @@ Fictional rules of the game Starwake. One tick is 10 minutes; a day is 144 ticks
 
 ## attacks: Attack limits
 
-A player may attack the same target at most 6 times per day (144 ticks). Attacks beyond that limit are bashing.
+A player may attack the same target at most 6 times per calendar day (144 ticks). Attacks beyond that limit are bashing.
 A first breach earns a warning; repeated bashing earns an attack restriction (`restrict_attacks`) for a set number
 of ticks. Attacks within the limit are ordinary play, however lopsided the fight.
 

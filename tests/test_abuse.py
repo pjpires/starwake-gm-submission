@@ -523,3 +523,76 @@ def test_the_exploit_rejects_a_nonfinite_multiplier_during_setup(multiplier: flo
     scenario.abuse["exploit"]["change"]["set"]["recall_cargo_multiplier"] = multiplier
     with pytest.raises(ValueError, match="finite number above 1"):
         build_world(scenario)
+
+
+# Bashing ------------------------------------------------------------------
+
+BASHER, BASHED = "P-0071", "P-0330"
+WITHIN_LIMIT, ITS_TARGET = "P-0090", "P-0331"
+BASH_EVERY, BASH_START = 4, 2
+
+
+def bashing_scenario(**updates: Any) -> Scenario:
+    players = [
+        player(pid, f"198.51.100.{i}", [f"DV-{pid}"])
+        for i, pid in enumerate((BASHER, BASHED, WITHIN_LIMIT, ITS_TARGET))
+    ]
+    entries = [
+        {"attacker": BASHER, "victim": BASHED, "every": BASH_EVERY, "start": BASH_START},
+        {"attacker": WITHIN_LIMIT, "victim": ITS_TARGET, "every": BASH_EVERY, "start": BASH_START, "count": 6},
+    ]
+    entries[0].update(updates)
+    return Scenario(
+        scenario_id="bashing-test", seed=3, players=players, activity={"login_rate": 0}, abuse={"bashing": entries}
+    )
+
+
+def attacks(world: World, attacker: str) -> list[int]:
+    return [e.tick for e in world.events if e.type == "attack" and e.player_id == attacker]
+
+
+def test_bashing_attacks_every_few_ticks_and_a_count_caps_the_attacks() -> None:
+    sim = Simulator.from_scenario(bashing_scenario())
+    sim.advance(60)
+    world = sim.world
+    assert attacks(world, BASHER) == list(range(BASH_START, 61, BASH_EVERY))
+    assert attacks(world, WITHIN_LIMIT) == list(range(BASH_START, BASH_START + 6 * BASH_EVERY, BASH_EVERY))
+    bashed = [e for e in world.events if e.player_id == BASHER]
+    assert {(e.type, e.target_id) for e in bashed} == {("attack", BASHED)}
+    assert [e.data for e in bashed[:3]] == [{"day_count": 1}, {"day_count": 2}, {"day_count": 3}]
+
+
+def test_ordinary_raids_do_not_consume_the_injected_attack_count() -> None:
+    scenario = bashing_scenario(start=10, count=2)
+    scenario.behaviours["archetypes"] = [{"archetype": "raider", "players": [BASHER], "targets": [BASHED], "rate": 1.0}]
+    sim = Simulator.from_scenario(scenario)
+    sim.advance(20)
+
+    assert attacks(sim.world, BASHER) == [1, 2, 3, 4, 5, 6, 10, 14]
+    day_counts = [e.data["day_count"] for e in sim.world.events if e.type == "attack" and e.player_id == BASHER]
+    assert day_counts == list(range(1, 9))
+
+
+def test_bashing_stops_while_attacks_are_restricted() -> None:
+    sim = Simulator.from_scenario(bashing_scenario())
+    sim.advance(10)
+    restricted = GMTools(sim, Executor(sim)).restrict_attacks(BASHER, 20, reason="bashing", evidence_refs=["SUP-1"])
+    assert restricted["status"] == "applied"
+    sim.advance(30)
+    until = restricted["attack_restricted_until"]
+    assert [tick for tick in attacks(sim.world, BASHER) if 10 < tick < until] == []
+    assert [tick for tick in attacks(sim.world, BASHER) if tick >= until]
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"victim": BASHER}, "Bashing attacker must differ from the victim"),
+        ({"every": 0}, "Bashing every must be at least 1"),
+        ({"count": 0}, "Bashing count must be at least 1"),
+        ({"window": 144}, "Unknown bashing keys"),
+    ],
+)
+def test_invalid_bashing_fails_during_setup(updates: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        Simulator.from_scenario(bashing_scenario(**updates))

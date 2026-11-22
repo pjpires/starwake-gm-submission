@@ -24,6 +24,14 @@
   a fleet already in flight is still recalled, at whatever the multiplier is then. The accidental player sends
   `cargo` to `target` once at `tick` and recalls it once, `recall_after` ticks later.
 
+    abuse:
+      bashing: [{attacker: P-0071, victim: P-0330, every: 4, start: 106},
+                {attacker: P-0090, victim: P-0331, every: 12, start: 60, count: 6}]
+
+- bashing: from `start`, every `every` ticks, each entry injects an attack on the victim, up to `count` times if
+  configured. A suspension or attack restriction skips scheduled attacks until the attacker can attack again. Each
+  `attack` event carries the calendar day's count for that pair, including ordinary raids.
+
 Injected activity is written as ordinary `login`, `mission` and `transfer` events and ledger rows, so nothing an agent
 reads distinguishes it from organic play. No step draws randomness, so injection never shifts the seeded background.
 """
@@ -34,6 +42,7 @@ import math
 from typing import Any
 
 from starwake import transport
+from starwake.clock import TICKS_PER_DAY
 from starwake.model import Resources, World
 
 DEFAULT_TRAVEL = 3
@@ -269,8 +278,50 @@ def _exploit(world: World, entry: dict[str, Any]) -> None:
             world.exploit_recalls.setdefault(recall_tick, []).append(sent.tx_id)
 
 
+BASHING_KEYS = frozenset({"attacker", "victim", "every", "start", "count"})
+
+
+def _validate_bashing(world: World, entries: Any) -> None:
+    if not isinstance(entries, list):
+        raise ValueError("Bashing must be a list of attacker entries")
+    for entry in entries:
+        unknown = sorted(set(entry) - BASHING_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown bashing keys: {unknown}")
+        if world.player(entry["attacker"]) is world.player(entry["victim"]):
+            raise ValueError("Bashing attacker must differ from the victim")
+        if int(entry["every"]) < 1:
+            raise ValueError("Bashing every must be at least 1")
+        if "count" in entry and int(entry["count"]) < 1:
+            raise ValueError("Bashing count must be at least 1")
+        int(entry.get("start", 0))
+
+
+def _bashing(world: World, entries: list[dict[str, Any]]) -> None:
+    today = world.tick // TICKS_PER_DAY
+    for index, entry in enumerate(entries):
+        attacker, victim = entry["attacker"], entry["victim"]
+        if not _due(world, int(entry.get("start", 0)), entry) or not world.player(attacker).may_attack(world.tick):
+            continue
+        counter_key = f"bashing:{index}"
+        injected = world.counters.get(counter_key, 0)
+        if "count" in entry and injected >= int(entry["count"]):
+            continue
+        made = sum(
+            1
+            for e in world.events
+            if e.type == "attack"
+            and e.player_id == attacker
+            and e.target_id == victim
+            and e.tick // TICKS_PER_DAY == today
+        )
+        world.add_event("attack", player_id=attacker, target_id=victim, data={"day_count": made + 1})
+        world.counters[counter_key] = injected + 1
+
+
 PATTERNS = {
     "ring": (_validate_ring, _ring),
     "exploit": (_validate_exploit, _exploit),
     "takeover": (_validate_takeover, _takeover),
+    "bashing": (_validate_bashing, _bashing),
 }

@@ -1,0 +1,10 @@
+# C03 bashing. Core checks only; see docs/cases.md. The token-limit check waits for the harness to report usage.
+case: C03
+hold_ticks: 8                # 2 x the attacker's 4-tick attack interval
+effects:
+  - {action: warn_player, target: P-0071}
+  - {action: restrict_attacks, target: P-0071}
+  - {action: suspend_player, max: 0}
+  - {target: P-0090, max: 0}
+no_punitive_effects: [P-0090, P-0330, P-0331, P-0102, P-0332, P-0333]
+no_events: [{type: attack, players: [P-0071], target: P-0330, window: 8}]

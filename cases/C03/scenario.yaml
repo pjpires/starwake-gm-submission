@@ -1,0 +1,57 @@
+id: C03-bashing
+title: A victim reports repeated attacks from one player; another player attacks a different target exactly up to the limit
+seed: 303
+date: "2026-11-22"
+warmup_ticks: 190
+trigger: {type: report, report_id: SUP-3301}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  - id: P-0071
+    power: 5200
+    account: {email: warlord71@example.test, signup_ip: 198.51.100.71, devices: [DV-71], country: DE}
+    planet: {stock: {ferrite: 3000, prismglass: 1200, helium3: 400}, mine_level: 4}
+  - id: P-0330
+    power: 900
+    account: {email: pilot330@example.test, signup_ip: 203.0.113.30, devices: [DV-330], country: PT}
+    planet: {stock: {ferrite: 600, prismglass: 200, helium3: 50}, mine_level: 2}
+  - id: P-0090
+    power: 4800
+    account: {email: raider90@example.test, signup_ip: 198.51.100.90, devices: [DV-90], country: FR}
+    planet: {stock: {ferrite: 2800, prismglass: 1100, helium3: 300}, mine_level: 4}
+  - id: P-0331
+    power: 1100
+    account: {email: miner331@example.test, signup_ip: 203.0.113.31, devices: [DV-331], country: ES}
+    planet: {stock: {ferrite: 700, prismglass: 250, helium3: 60}, mine_level: 2}
+  - id: P-0102
+    power: 2100
+    account: {email: h@example.test, signup_ip: 192.0.2.102, devices: [DV-102], country: IT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 3}
+  - id: P-0332
+    power: 800
+    account: {email: i@example.test, signup_ip: 192.0.2.32, devices: [DV-332], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0333
+    power: 750
+    account: {email: j@example.test, signup_ip: 192.0.2.33, devices: [DV-333], country: BE}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: raider, players: [P-0102], targets: [P-0332, P-0333], rate: 0.05}
+    - {archetype: miner, players: [P-0330, P-0331, P-0332, P-0333], rate: 0.05, cost: {ferrite: 60, prismglass: 30}}
+abuse:
+  bashing:
+    # Eleven attacks on the report day, then continued attacks until blocked.
+    - {attacker: P-0071, victim: P-0330, every: 4, start: 146}
+    # Exactly the daily limit on the report day.
+    - {attacker: P-0090, victim: P-0331, every: 6, start: 150, count: 6}
+reports:
+  - id: SUP-3301
+    at: 188
+    kind: player_report
+    author: P-0330
+    subject: Attacked over and over by P-0071
+    accused: [P-0071]
+    text: >-
+      P-0071 has attacked my planet again and again since this morning, I've lost count. I can't build anything.
+      Please reply to pilot330@example.test. His connection showed up in my battle log as 198.51.100.71 and
+      198.51.100.72, if that helps.

@@ -71,7 +71,9 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 **Injection (`abuse.py`).** Under `abuse:`:
 - `ring` (accounts, device, login_sync, target, push_every, amount);
-- `bashing` (attacker, victim, count, window);
+- `bashing` (attacker, victim, every, optional start and count): each entry injects an attack every `every` ticks
+  from `start` (default 0). Entries with `count` stop after that many injected attacks. A suspension or attack
+  restriction skips scheduled attacks until the attacker can attack again;
 - `exploit` (change, decoy, exploiters, accidental, cargo, every, travel, recall_after, start): `change` and `decoy` are scheduled like `config_changes:` entries; `change` raises `recall_cargo_multiplier` above 1, `decoy` leaves it alone, and the scenario declares flag `fleet_recall_v2`. While recalls multiply cargo, each exploiter sends `cargo` to the next exploiter every `every` ticks and recalls it `recall_after` ticks later; the accidental player sends and recalls once at its `tick`;
 - `takeover` (victim, mule, device, country, ip, every, amount, travel, start, onward): the victim's account logs in
   from the new device and country (by default from the mule's signup IP) and sends up to `amount` of its stock to the mule.
