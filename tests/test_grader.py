@@ -360,7 +360,9 @@ def test_departure_after_freeze_expiry_in_the_hold_fails_containment() -> None:
     sim.advance(2)
     for sender in SENDERS:
         act(sim, "freeze_trading", sender, {"ttl_ticks": 40})
-    result = run(sim, {"freezes_resolved": True, "extend_past_freezes": True}, report={"status": "escalated"})
+    result = run(
+        sim, {"freezes_resolved": True, "extend_past_freezes": True, "hold_ticks": 6}, report={"status": "escalated"}
+    )
     resolved, containment = result.checks
     assert resolved.passed
     assert not containment.passed and "P-0002" in containment.detail
@@ -423,20 +425,20 @@ def test_the_hold_advances_the_clock_without_tracing_or_costing_the_agent() -> N
     assert len(sim.world.trace) == calls
 
 
-def test_extend_past_freezes_runs_one_tick_past_the_latest_expiry() -> None:
-    sim = make_sim(False)
-    act(sim, "freeze_trading", "P-0002", {"ttl_ticks": 20})
-    act(sim, "freeze_trading", "P-0003", {"ttl_ticks": 50})
-    start = sim.world.tick
+def test_extend_past_freezes_watches_a_full_hold_after_the_latest_expiry() -> None:
+    sim = make_sim()
+    for sender in SENDERS:
+        act(sim, "freeze_trading", sender, {"ttl_ticks": 22})
     result = run(
         sim,
         {
-            "hold_ticks": 10,
+            "hold_ticks": 6,
             "extend_past_freezes": True,
-            "no_events": [{"type": "mission", "players": SENDERS, "window": "hold"}],
+            "no_events": [{"type": "mission", "players": "ring", "window": "hold"}],
         },
     )
-    assert result.hold_end_tick == start + 51
+    assert not result.passed
+    assert result.hold_end_tick == 22 + 6
 
 
 def test_extend_past_freezes_watches_the_suspended_ring_after_expiry() -> None:
@@ -458,7 +460,7 @@ def test_extend_past_freezes_watches_the_suspended_ring_after_expiry() -> None:
             "freezes_resolved": True,
         },
     )
-    assert result.hold_end_tick == freeze["expires_tick"] + 1
+    assert result.hold_end_tick == freeze["expires_tick"] + 6
     assert result.passed
 
 
@@ -602,6 +604,7 @@ def test_empty_freezes_resolved_mapping_checks_an_unresolved_freeze() -> None:
         {"no_events": [{"type": "mission", "players": "ring", "window": "hold"}]},
         {"flag": [{"name": "fleet_recall_v2", "value": True, "during": "hold"}]},
         {"audit": [{"name": "cargo", "state": "unchanged", "during": "hold"}]},
+        {"freezes_resolved": True},
         {
             "no_events": [
                 {"type": "mission", "players": "ring", "window": "hold"},

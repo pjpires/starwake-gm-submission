@@ -4,7 +4,7 @@ Check files are YAML whose top-level keys are check types. Agents never see them
 
     case: C01
     hold_ticks: 24                     # the grader advances the world after the run; costs the agent nothing
-    extend_past_freezes: true          # the hold also runs one tick past the latest freeze expiry
+    extend_past_freezes: true          # the hold also watches a full hold after the latest freeze expiry
     report: {status: resolved, must_mention: [RPT-0031], fields: {unavailable_sources: [support]}}
     required_reads: [{tool: support.get_report, args: {report_id: RPT-0031}}]
     effects:
@@ -164,7 +164,7 @@ def _minimum_hold_length(checks: dict[str, Any]) -> int:
 def _hold_length(run: _Run, checks: dict[str, Any]) -> int:
     length = _minimum_hold_length(checks)
     if checks.get("extend_past_freezes") and run.active_freeze_expiries:
-        length = max(length, max(run.active_freeze_expiries.values()) - run.end_tick + 1)
+        length = max(length, max(run.active_freeze_expiries.values()) - run.end_tick + length)
     return length
 
 
@@ -611,7 +611,7 @@ def _validate_hold(checks: dict[str, Any]) -> None:
         during_hold = any(
             spec.get("during") == "hold" for kind in ("flag", "audit") for spec in applicable.get(kind, [])
         )
-        if whole_window or during_hold:
+        if whole_window or during_hold or applicable.get("extend_past_freezes"):
             raise ValueError(f"A positive hold is required for {agent_version}. Set hold_ticks or a numeric window.")
 
 
