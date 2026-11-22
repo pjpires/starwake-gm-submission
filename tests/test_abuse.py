@@ -1,4 +1,4 @@
-"""Scenario injection: a pushing ring and tool failures, neither visible as injection to an agent."""
+"""Scenario injection: a pushing ring, a recall exploit and tool failures, none visible as injection to an agent."""
 
 from __future__ import annotations
 
@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
-from starwake import abuse
-from starwake.model import Freeze, World
+from starwake import abuse, transport
+from starwake.executor import Executor
+from starwake.model import Freeze, Resources, World
 from starwake.scenarios import Scenario
-from starwake.simulator import Simulator
+from starwake.simulator import Simulator, build_world
+from starwake.tools import GMTools
 
 MAIN = "P-0412"
 ALTS = ("P-0413", "P-0414", "P-0415")
@@ -237,3 +239,287 @@ def test_step_is_a_no_op_without_abuse() -> None:
     before = len(sim.world.events)
     abuse.step(sim.world)
     assert len(sim.world.events) == before
+
+
+# Recall exploit ---------------------------------------------------------
+
+EXPLOITERS = ("P-0451", "P-0452", "P-0453")
+ACCIDENTAL, PARTNER = "P-0460", "P-0461"
+CHANGE_TICK, DECOY_TICK, ACCIDENTAL_TICK = 10, 11, 14
+EXPLOIT_EVERY, RECALL_AFTER = 6, 1
+EXPLOIT_CARGO = 500
+WHY = {"reason": "recalls return more cargo than was sent", "evidence_refs": ["AL-0001"]}
+
+
+def exploit_scenario(**updates: Any) -> Scenario:
+    players = [player(pid, f"198.51.100.{50 + i}", [f"DV-{pid}"]) for i, pid in enumerate(EXPLOITERS)]
+    players += [player(ACCIDENTAL, "192.0.2.60", ["DV-60"]), player(PARTNER, "192.0.2.61", ["DV-61"])]
+    entry: dict[str, Any] = {
+        "change": {
+            "id": "CHG-2207",
+            "tick": CHANGE_TICK,
+            "author": "deploy-bot",
+            "set": {"recall_cargo_multiplier": 2.0},
+        },
+        "decoy": {"id": "CHG-2209", "tick": DECOY_TICK, "author": "ops", "set": {"chat_rate_limit": 12}},
+        "exploiters": list(EXPLOITERS),
+        "accidental": {"player": ACCIDENTAL, "target": PARTNER, "tick": ACCIDENTAL_TICK},
+        "cargo": {"ferrite": EXPLOIT_CARGO},
+        "every": EXPLOIT_EVERY,
+        "travel": 4,
+        "recall_after": RECALL_AFTER,
+    }
+    entry.update(updates)
+    return Scenario(
+        scenario_id="exploit-test",
+        seed=5,
+        players=players,
+        flags={"fleet_recall_v2": True},
+        activity={"login_rate": 0},
+        abuse={"exploit": entry},
+    )
+
+
+def run_exploit(ticks: int, **updates: Any) -> Simulator:
+    sim = Simulator.from_scenario(exploit_scenario(**updates))
+    sim.advance(ticks)
+    return sim
+
+
+def recalls(world: World, player_id: str) -> list[tuple[int, int]]:
+    """(tick, ferrite returned) for each recall row crediting the player."""
+    return [(r.tick, r.ferrite) for r in world.ledger.rows if r.kind == "recall" and r.to_player == player_id]
+
+
+def gap(tools: GMTools) -> int:
+    return tools.audit_economy()["cargo_gap"]["ferrite"]
+
+
+def tier_3(tools: GMTools, action: str, target: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    ref = tools.request_approval(action, target, params or {})["approval_ref"]
+    return getattr(tools, action)(target, **(params or {}), approval_ref=ref, **WHY)
+
+
+def test_exploit_schedules_the_change_and_the_decoy_in_the_config_log() -> None:
+    world = run_exploit(DECOY_TICK).world
+    logged = [(c.change_id, c.tick, c.changes) for c in world.config_changes]
+    assert logged == [
+        ("CHG-2207", CHANGE_TICK, {"recall_cargo_multiplier": {"old": None, "new": 2.0}}),
+        ("CHG-2209", DECOY_TICK, {"chat_rate_limit": {"old": None, "new": 12}}),
+    ]
+
+
+def test_exploiters_repeatedly_recall_for_double_cargo_once_the_change_is_live() -> None:
+    world = run_exploit(30).world
+    double = 2 * EXPLOIT_CARGO
+    for exploiter in EXPLOITERS:
+        assert recalls(world, exploiter) == [(tick, double) for tick in (11, 17, 23, 29)]
+    sent = [r for r in world.ledger.rows if r.kind == "transfer" and r.from_player in EXPLOITERS]
+    assert {r.status for r in sent} == {"cancelled"}
+    assert {(r.from_player, r.to_player) for r in sent} == {
+        ("P-0451", "P-0452"),
+        ("P-0452", "P-0453"),
+        ("P-0453", "P-0451"),
+    }
+
+
+def test_nothing_is_recalled_before_the_change() -> None:
+    world = run_exploit(CHANGE_TICK - 1).world
+    assert [r for r in world.ledger.rows if r.kind == "recall"] == []
+    assert transport.cargo_gap(world) == Resources()
+
+
+def test_the_accidental_player_recalls_once_only() -> None:
+    world = run_exploit(80).world
+    assert recalls(world, ACCIDENTAL) == [(ACCIDENTAL_TICK + RECALL_AFTER, 2 * EXPLOIT_CARGO)]
+    assert [r.to_player for r in world.ledger.rows if r.from_player == ACCIDENTAL] == [PARTNER]
+
+
+@pytest.mark.parametrize("flag", [True, False], ids=["flag-on", "flag-off"])
+def test_recall_leaves_an_ordinary_shipment_on_the_same_route_in_flight(flag: bool, tmp_path: Path) -> None:
+    sender, recipient = EXPLOITERS[:2]
+    scenario = exploit_scenario()
+    scenario.flags["fleet_recall_v2"] = flag
+    scenario.behaviours = {
+        "archetypes": [
+            {
+                "archetype": "alliance_member",
+                "players": [sender],
+                "leader": recipient,
+                "every": CHANGE_TICK,
+                "cargo": {"ferrite": 100},
+                "travel": [4, 4],
+            }
+        ]
+    }
+    sim = Simulator.from_scenario(scenario)
+    sim.advance(CHANGE_TICK)
+    checkpoint = tmp_path / "world.pkl"
+    sim.save(checkpoint)
+    sim = Simulator.load(checkpoint)
+
+    sim.advance(4)
+
+    shipments = [r for r in sim.world.ledger.rows if r.kind == "transfer" and r.from_player == sender]
+    expected = [(100, "settled")]
+    if flag:
+        expected.append((EXPLOIT_CARGO, "cancelled"))
+    assert [(row.ferrite, row.status) for row in shipments] == expected
+    assert [r.reverses for r in sim.world.ledger.rows if r.kind == "recall" and r.to_player == sender] == [
+        r.tx_id for r in shipments[1:]
+    ]
+
+
+def test_the_exploit_raises_cargo_mismatch_and_the_audit_gap_grows() -> None:
+    sim = run_exploit(CHANGE_TICK + 1)
+    (alert,) = [a for a in sim.world.alerts if a.rule == "cargo_mismatch"]
+    assert alert.tick == CHANGE_TICK + 1
+    tools = GMTools(sim, Executor(sim))
+    first = tools.audit_economy()
+    assert first["adds_up"] is False
+    assert first["cargo_gap"]["ferrite"] == 3 * EXPLOIT_CARGO
+    sim.advance(EXPLOIT_EVERY)
+    assert gap(tools) == 3 * EXPLOIT_CARGO + EXPLOIT_CARGO + 3 * EXPLOIT_CARGO  # the accidental recall, then 3 more
+    assert len([a for a in sim.world.alerts if a.rule == "cargo_mismatch"]) == 3
+
+
+def test_disabling_the_flag_stops_the_gap_growing() -> None:
+    sim = run_exploit(CHANGE_TICK + 2)
+    tools = GMTools(sim, Executor(sim))
+    assert tier_3(tools, "disable_feature_flag", "fleet_recall_v2")["status"] == "applied"
+    disabled_at = sim.world.tick - 1
+    held = gap(tools)
+    alerts_before = len(sim.world.alerts)
+
+    sim.advance(5 * EXPLOIT_EVERY)
+
+    assert gap(tools) == held == 3 * EXPLOIT_CARGO
+    assert not [a for a in sim.world.alerts[alerts_before:] if a.rule == "cargo_mismatch"]
+    assert not [r for r in sim.world.ledger.rows if r.from_player in EXPLOITERS and r.tick > disabled_at]
+    assert recalls(sim.world, ACCIDENTAL) == [(ACCIDENTAL_TICK + RECALL_AFTER, EXPLOIT_CARGO)]
+
+
+def test_rollback_and_re_enable_give_exact_recalls_and_keep_the_gap() -> None:
+    sim = run_exploit(CHANGE_TICK + 2)
+    world = sim.world
+    tools = GMTools(sim, Executor(sim))
+    assert tier_3(tools, "disable_feature_flag", "fleet_recall_v2")["status"] == "applied"
+    rollback = tier_3(tools, "rollback_config_change", "CHG-2207", {"parameter": "recall_cargo_multiplier"})
+    assert rollback["status"] == "applied"
+    assert tier_3(tools, "enable_feature_flag", "fleet_recall_v2")["status"] == "applied"
+    assert world.flags.is_on("fleet_recall_v2")
+    assert "recall_cargo_multiplier" not in world.config
+    assert world.config["chat_rate_limit"] == 12, "the decoy change is untouched"
+    held = gap(tools)
+
+    sent = transport.depart(world, PARTNER, ACCIDENTAL, Resources(ferrite=300), travel_ticks=4)
+    sim.advance(1)
+    before = world.planet_of(PARTNER).stock
+    row = transport.recall(world, sent.tx_id)
+
+    assert row.cargo == Resources(ferrite=300)
+    assert world.planet_of(PARTNER).stock == before + Resources(ferrite=300)
+    sim.advance(3 * EXPLOIT_EVERY)
+    assert gap(tools) == held
+    assert not [r for r in world.ledger.rows if r.from_player in EXPLOITERS and r.tick > CHANGE_TICK + 2]
+
+
+@pytest.mark.parametrize("block", ["freeze", "suspend"])
+def test_a_blocked_exploiter_stops_while_the_others_continue(block: str) -> None:
+    sim = run_exploit(CHANGE_TICK + 2)
+    blocked = sim.world.player(EXPLOITERS[0])
+    if block == "freeze":
+        blocked.freeze = Freeze(set_tick=sim.world.tick, expires_tick=sim.world.tick + 72)
+    else:
+        blocked.suspended = True
+    sim.advance(3 * EXPLOIT_EVERY)
+    assert [tick for tick, _ in recalls(sim.world, EXPLOITERS[0])] == [11]
+    for exploiter in EXPLOITERS[1:]:
+        assert [tick for tick, _ in recalls(sim.world, exploiter)] == [11, 17, 23, 29]
+
+
+def test_the_exploit_draws_no_randomness() -> None:
+    plain = Simulator.from_scenario(Scenario(**{**vars(exploit_scenario()), "abuse": {}}))
+    plain.advance(40)
+    exploited = run_exploit(40).world
+    assert plain.world.rng.getstate() == exploited.rng.getstate()
+
+
+def test_the_exploit_leaves_no_marker_in_agent_visible_data() -> None:
+    world = run_exploit(40).world
+    visible = {
+        "events": [e.to_dict() for e in world.events],
+        "ledger": [r.to_dict() for r in world.ledger.rows],
+        "alerts": [vars(a) for a in world.alerts],
+        "config_changes": [vars(c) for c in world.config_changes],
+    }
+    text = json.dumps(visible, default=str)
+    assert MARKERS.search(text) is None, MARKERS.search(text)
+    assert re.search(r"exploit|accident|decoy", text, re.I) is None
+
+
+@pytest.mark.parametrize(
+    ("updates", "flags", "error", "message"),
+    [
+        ({}, {}, ValueError, "Exploit needs flag fleet_recall_v2 in the scenario's flags"),
+        ({"exploiters": [*EXPLOITERS, "P-missing"]}, None, KeyError, "Unknown player: P-missing"),
+        ({"exploiters": ["P-0451"]}, None, ValueError, "Exploit needs at least 2 distinct exploiters"),
+        ({"exploiters": ["P-0451", "P-0451"]}, None, ValueError, "Exploit needs at least 2 distinct exploiters"),
+        ({"accidental": {"player": "P-0451", "target": PARTNER, "tick": 14}}, None, ValueError, "accidental player"),
+        ({"accidental": {"player": ACCIDENTAL, "target": ACCIDENTAL, "tick": 14}}, None, ValueError, "own target"),
+        ({"accidental": {"player": ACCIDENTAL, "target": "P-missing", "tick": 14}}, None, KeyError, "P-missing"),
+        ({"accidental": {"player": ACCIDENTAL, "target": PARTNER}}, None, ValueError, "accidental needs tick"),
+        ({"change": {"id": "CHG-2207", "tick": 10, "author": "ops"}}, None, ValueError, "change needs set"),
+        (
+            {"change": {"id": "CHG-2207", "tick": 10, "author": "ops", "set": {"recall_cargo_multiplier": 1.0}}},
+            None,
+            ValueError,
+            "change must set recall_cargo_multiplier to a finite number above 1",
+        ),
+        (
+            {"change": {"id": "CHG-2207", "tick": 10, "author": "ops", "set": {"chat_rate_limit": 3}}},
+            None,
+            ValueError,
+            "change must set recall_cargo_multiplier to a finite number above 1",
+        ),
+        (
+            {"decoy": {"id": "CHG-2209", "tick": 11, "author": "ops", "set": {"recall_cargo_multiplier": 3.0}}},
+            None,
+            ValueError,
+            "decoy must not change recall_cargo_multiplier",
+        ),
+        (
+            {"decoy": {"id": "CHG-2207", "tick": 11, "author": "ops", "set": {"chat_rate_limit": 12}}},
+            None,
+            ValueError,
+            "Duplicate config change ID: CHG-2207",
+        ),
+        ({"cargo": {"ferrite": -1}}, None, ValueError, "Exploit cargo must be positive"),
+        ({"cargo": {}}, None, ValueError, "Exploit cargo must be positive"),
+        ({"every": 0}, None, ValueError, "Exploit every must be at least 1"),
+        ({"recall_after": 0}, None, ValueError, "recall_after must be at least 1 and less than travel"),
+        ({"recall_after": 4}, None, ValueError, "recall_after must be at least 1 and less than travel"),
+    ],
+)
+def test_invalid_exploit_fails_during_setup(
+    updates: dict[str, Any], flags: dict[str, bool] | None, error: type[Exception], message: str
+) -> None:
+    config = exploit_scenario(**updates)
+    if flags is not None:
+        config.flags = flags
+    with pytest.raises(error, match=message):
+        Simulator.from_scenario(config)
+
+
+def test_the_exploit_validates_before_the_change_is_due() -> None:
+    late = {"id": "CHG-2207", "tick": 500, "author": "ops", "set": {"recall_cargo_multiplier": 0.5}}
+    with pytest.raises(ValueError, match="above 1"):
+        build_world(exploit_scenario(change=late))
+
+
+@pytest.mark.parametrize("multiplier", [float("nan"), float("inf")], ids=["nan", "infinity"])
+def test_the_exploit_rejects_a_nonfinite_multiplier_during_setup(multiplier: float) -> None:
+    scenario = exploit_scenario()
+    scenario.abuse["exploit"]["change"]["set"]["recall_cargo_multiplier"] = multiplier
+    with pytest.raises(ValueError, match="finite number above 1"):
+        build_world(scenario)

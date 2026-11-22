@@ -119,6 +119,25 @@ def test_each_new_mismatch_raises_its_own_alert(monkeypatch: pytest.MonkeyPatch)
     assert [a.tick for a in alerts] == [5, 8]
 
 
+@pytest.mark.parametrize(("flag", "alerts"), [(True, 1), (False, 0)])
+def test_a_recall_that_returns_more_than_was_sent_raises_cargo_mismatch(
+    monkeypatch: pytest.MonkeyPatch, flag: bool, alerts: int
+) -> None:
+    sim = quiet_world()
+    sim.world.flags.set("fleet_recall_v2", flag)
+    sim.world.config["recall_cargo_multiplier"] = 2.0
+    sent = transport.depart(sim.world, "P-0001", "P-0002", Resources(ferrite=500), travel_ticks=6)
+    corrupt_at(monkeypatch, 3, lambda world: transport.recall(world, sent.tx_id))
+    sim.advance(6)
+
+    raised = [a for a in sim.world.alerts if a.rule == "cargo_mismatch"]
+    assert len(raised) == alerts
+    if flag:
+        assert raised[0].tick == 3
+        assert any(text.startswith("cargo:") for text in raised[0].data["mismatches"])
+        assert transport.cargo_gap(sim.world) == Resources(ferrite=500)
+
+
 def test_organic_play_raises_no_cargo_mismatch_alert() -> None:
     sim = Simulator.from_scenario(FIXTURE)
     sim.advance(60)

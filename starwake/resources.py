@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 
 RESOURCES = ("ferrite", "prismglass", "helium3")
 
@@ -29,6 +31,13 @@ class Resources:
 
     def covers(self, other: Resources) -> bool:
         return all(getattr(self, n) >= getattr(other, n) for n in RESOURCES)
+
+    def scaled(self, factor: float) -> Resources:
+        """Each amount times `factor`, rounded down so scaling never adds a fractional unit."""
+        if factor == 1:
+            return self
+        ratio = Fraction(str(factor))
+        return Resources(*(math.floor(getattr(self, n) * ratio) for n in RESOURCES))
 
     def min(self, other: Resources) -> Resources:
         return Resources(*(min(getattr(self, n), getattr(other, n)) for n in RESOURCES))

@@ -1,14 +1,15 @@
-"""Transport: transfer states, ledger rows at departure, cancel, rollback and cargo audits."""
+"""Transport: transfer states, ledger rows at departure, cancel, recall, rollback and cargo audits."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from starwake import transport
+from starwake import config_log, transport
 from starwake.ledger import LedgerRow
-from starwake.model import RESOURCES, Freeze, Resources, World
+from starwake.model import RESOURCES, Freeze, Mission, Resources, World
 from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator, build_world
 
@@ -341,3 +342,128 @@ def test_ledger_mismatch_when_reversal_cargo_is_invalid(world: World, kind: str,
     mismatches = transport.ledger_mismatches(world)
     assert len(mismatches) == 1
     assert row.tx_id in mismatches[0] and mission.tx_id in mismatches[0]
+
+
+# Recall -----------------------------------------------------------------
+
+
+def recall_world(flag: bool, config: dict[str, Any], config_changes: list[dict[str, Any]] | None = None) -> World:
+    scenario = load_scenario(FIXTURE)
+    scenario.flags = {"fleet_recall_v2": flag}
+    scenario.config = config
+    scenario.config_changes = config_changes or []
+    return build_world(scenario)
+
+
+def recalled(world: World, travel_ticks: int = 6) -> tuple[Mission, LedgerRow]:
+    mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=travel_ticks)
+    world.tick += 1
+    row = transport.recall(world, mission.tx_id)
+    assert not isinstance(row, transport.Refusal)
+    return mission, row
+
+
+@pytest.mark.parametrize(
+    ("flag", "config"),
+    [
+        (False, {"recall_cargo_multiplier": 2.0}),
+        (True, {"recall_cargo_multiplier": 1.0}),
+        (True, {}),
+    ],
+    ids=["flag-off", "multiplier-1", "multiplier-absent"],
+)
+def test_recall_returns_exactly_its_cargo(flag: bool, config: dict[str, Any]) -> None:
+    world = recall_world(flag, config)
+    sender_before, recipient_before = stock(world, "P-0001"), stock(world, "P-0002")
+
+    mission, row = recalled(world)
+
+    assert (row.kind, row.status, row.reverses, row.tick) == ("recall", "settled", mission.tx_id, 1)
+    assert (row.from_player, row.to_player, row.mission_id) == ("P-0002", "P-0001", mission.mission_id)
+    assert row.cargo == CARGO
+    assert world.ledger.get(mission.tx_id).status == "cancelled"
+    assert mission.status == "cancelled"
+    assert stock(world, "P-0001") == sender_before
+    arrive(world, 6)
+    assert stock(world, "P-0002") == recipient_before
+    assert transport.cargo_gap(world) == Resources()
+    assert_conserved(world)
+
+
+def test_recall_writes_a_mission_event_for_the_sender() -> None:
+    world = recall_world(False, {})
+    mission, row = recalled(world)
+    event = world.events[-1]
+    assert (event.type, event.player_id, event.target_id, event.tick) == ("mission", "P-0001", "P-0002", 1)
+    assert event.data == {"mission_id": mission.mission_id, "tx_id": row.tx_id, "kind": "recall", **CARGO.to_dict()}
+
+
+def test_recall_doubles_cargo_under_the_flag_once_the_config_change_is_live() -> None:
+    change = {"id": "CHG-2207", "tick": 1, "author": "ops", "set": {"recall_cargo_multiplier": 2.0}}
+    world = recall_world(True, {}, [change])
+    before = recalled(world)[1]
+    assert before.cargo == CARGO, "the change is not live at tick 0"
+    assert transport.cargo_gap(world) == Resources()
+
+    world.tick = 1
+    config_log.step(world)
+    sender_before = stock(world, "P-0001")
+    mission, row = recalled(world)
+
+    doubled = Resources(200, 100, 20)
+    assert row.cargo == doubled
+    assert stock(world, "P-0001") == sender_before + CARGO
+    assert transport.cargo_gap(world) == CARGO
+    assert transport.cargo_mismatches(world)
+    assert transport.ledger_mismatches(world) == [
+        f"ledger: {row.tx_id} recall cargo {doubled.to_dict()} != {mission.tx_id} cargo {CARGO.to_dict()}"
+    ]
+
+
+def test_recall_rounds_a_fractional_multiplier_down() -> None:
+    world = recall_world(True, {"recall_cargo_multiplier": 1.15})
+    row = recalled(world)[1]
+    assert row.cargo == Resources(115, 57, 11)
+
+
+def test_recall_preserves_large_integer_cargo_with_the_flag_off() -> None:
+    cargo = Resources(ferrite=2**53 + 1)
+    scenario = load_scenario(FIXTURE)
+    scenario.players[0]["planet"]["stock"]["ferrite"] = cargo.ferrite
+    world = build_world(scenario)
+    mission = transport.depart(world, "P-0001", "P-0002", cargo, travel_ticks=6)
+
+    row = transport.recall(world, mission.tx_id)
+
+    assert row.cargo == cargo
+    assert_conserved(world)
+
+
+def test_recall_applies_only_to_a_fleet_in_flight() -> None:
+    world = recall_world(False, {})
+    landed = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=1)
+    cancelled = transport.depart(world, "P-0001", "P-0003", CARGO, travel_ticks=6)
+    transport.cancel(world, cancelled.tx_id)
+    arrive(world, 1)
+    before = (world.ledger_hash(), world.event_log_hash(), stock(world, "P-0001"))
+
+    for tx_id in (landed.tx_id, cancelled.tx_id, world.ledger.rows[-1].tx_id):
+        assert isinstance(transport.recall(world, tx_id), transport.Refusal)
+    assert (world.ledger_hash(), world.event_log_hash(), stock(world, "P-0001")) == before
+
+
+def test_suspended_sender_cannot_recall() -> None:
+    world = recall_world(False, {})
+    mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=6)
+    world.player("P-0001").suspended = True
+    assert transport.recall(world, mission.tx_id) == transport.Refusal("sender suspended")
+    assert world.ledger.get(mission.tx_id).status == "pending"
+
+
+def test_recalled_transfer_cannot_be_cancelled_or_rolled_back() -> None:
+    world = recall_world(False, {})
+    mission, _ = recalled(world)
+    assert transport.rollback_transfer(world, mission.tx_id) == {"status": "already_in_state"}
+    with pytest.raises(ValueError):
+        transport.cancel(world, mission.tx_id)
+    assert_conserved(world)

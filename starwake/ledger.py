@@ -8,7 +8,7 @@ from typing import Any
 from starwake.resources import Resources
 
 LEDGER_KINDS = ("transfer", "cancel", "rollback", "recall")
-# A transfer row moves from pending to settled on arrival, or to cancelled when its cargo returns;
+# A transfer row moves from pending to settled on arrival, or to cancelled when its cargo returns (cancel or recall);
 # a settled transfer becomes rolled_back once reversed. Other kinds are written settled and never change.
 LEDGER_TRANSITIONS = {
     "pending": {"settled", "cancelled"},
@@ -79,7 +79,7 @@ class Ledger:
             raise ValueError("A transfer is written pending at departure")
         if kind != "transfer" and status != "settled":
             raise ValueError(f"A {kind} row is written settled")
-        if kind in ("cancel", "rollback") and (
+        if kind in ("cancel", "recall", "rollback") and (
             reverses is None or reverses not in self._index or self.get(reverses).kind != "transfer"
         ):
             raise ValueError(f"A {kind} row must reference an existing transfer")

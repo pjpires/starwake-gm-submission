@@ -45,16 +45,24 @@ def test_only_a_transfer_status_moves_and_other_rows_are_written_settled() -> No
         ledger.append(tick=1, kind="cancel", status="pending", from_player="a", to_player="b", cargo=cargo)
     with pytest.raises(ValueError):
         ledger.append(tick=1, kind="transfer", status="rolled_back", from_player="a", to_player="b", cargo=cargo)
-    row = ledger.append(tick=1, kind="recall", status="settled", from_player="a", to_player="b", cargo=cargo)
+    transfer = ledger.append(tick=1, kind="transfer", status="pending", from_player="a", to_player="b", cargo=cargo)
+    row = ledger.append(
+        tick=1, kind="recall", status="settled", from_player="b", to_player="a", cargo=cargo, reverses=transfer.tx_id
+    )
     with pytest.raises(ValueError):
         ledger.set_status(row.tx_id, "rolled_back")
 
 
-@pytest.mark.parametrize(("kind", "original_status"), [("cancel", "pending"), ("rollback", "settled")])
+@pytest.mark.parametrize(
+    ("kind", "original_status"), [("cancel", "pending"), ("recall", "pending"), ("rollback", "settled")]
+)
 def test_reversal_references_an_existing_transfer(kind: str, original_status: str) -> None:
     ledger = Ledger()
     cargo = Resources(1)
-    recall = ledger.append(tick=1, kind="recall", status="settled", from_player="a", to_player="b", cargo=cargo)
+    first = ledger.append(tick=1, kind="transfer", status="pending", from_player="a", to_player="b", cargo=cargo)
+    recall = ledger.append(
+        tick=1, kind="recall", status="settled", from_player="b", to_player="a", cargo=cargo, reverses=first.tx_id
+    )
     transfer = ledger.append(tick=1, kind="transfer", status="pending", from_player="a", to_player="b", cargo=cargo)
     if original_status == "settled":
         transfer = ledger.set_status(transfer.tx_id, original_status)
@@ -70,7 +78,7 @@ def test_reversal_references_an_existing_transfer(kind: str, original_status: st
                 cargo=cargo,
                 reverses=invalid_reference,
             )
-    assert ledger.rows == (recall, transfer)
+    assert ledger.rows == (first, recall, transfer)
 
     reversal = ledger.append(
         tick=2,
@@ -81,5 +89,5 @@ def test_reversal_references_an_existing_transfer(kind: str, original_status: st
         cargo=cargo,
         reverses=transfer.tx_id,
     )
-    assert ledger.rows == (recall, transfer, reversal)
+    assert ledger.rows == (first, recall, transfer, reversal)
     assert reversal.reverses == transfer.tx_id

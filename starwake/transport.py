@@ -1,4 +1,9 @@
-"""Transport: missions in flight, arrivals, returned cargo and reversals, with the ledger kept in step."""
+"""Transport: missions in flight, arrivals, returned cargo and reversals, with the ledger kept in step.
+
+A sender can recall a fleet in flight: the cargo returns at once and a `recall` row records the amount that came
+back. While flag `fleet_recall_v2` is on, that amount is the cargo times config `recall_cargo_multiplier`
+(1.0 when the key is absent), so a multiplier above 1 creates cargo and the cargo audit no longer adds up.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from starwake.model import LedgerRow, Mission, Resources, World
+
+RECALL_FLAG = "fleet_recall_v2"
+RECALL_MULTIPLIER = "recall_cargo_multiplier"
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,37 @@ def cancel(world: World, tx_id: str) -> LedgerRow:
     origin = world.planets[mission.origin]
     origin.stock = origin.stock + mission.cargo
     return _reversal(world, "cancel", original, mission.cargo)
+
+
+def recall_multiplier(world: World) -> float:
+    """What a recall multiplies returned cargo by right now."""
+    if not world.flags.is_on(RECALL_FLAG):
+        return 1.0
+    return float(world.config.get(RECALL_MULTIPLIER, 1.0))
+
+
+def recall(world: World, tx_id: str) -> LedgerRow | Refusal:
+    """The sender calls back a fleet in flight: its cargo, times the recall multiplier, returns now."""
+    original = world.ledger.get(tx_id)
+    if original.kind != "transfer" or original.status != "pending":
+        return Refusal(f"{tx_id} is not a fleet in flight")
+    player = world.player(original.from_player)
+    if not player.may_depart(world.tick):
+        return Refusal("sender suspended" if player.suspended else "sender frozen")
+    mission = world.missions[original.mission_id]
+    returned = mission.cargo.scaled(recall_multiplier(world))
+    world.ledger.set_status(tx_id, "cancelled")
+    mission.status = "cancelled"
+    origin = world.planets[mission.origin]
+    origin.stock = origin.stock + returned
+    row = _reversal(world, "recall", original, returned)
+    world.add_event(
+        "mission",
+        player_id=original.from_player,
+        target_id=original.to_player,
+        data={"mission_id": mission.mission_id, "tx_id": row.tx_id, "kind": "recall", **returned.to_dict()},
+    )
+    return row
 
 
 def cancel_pending_from(world: World, player_id: str) -> list[LedgerRow]:
@@ -179,10 +218,13 @@ def mission_mismatches(world: World) -> list[str]:
 
 
 def reversal_mismatches(world: World) -> list[str]:
-    """Every reversal undoes exactly one transfer, once, and every reversed transfer has its reversal row."""
+    """Every reversal undoes exactly one transfer, once, and every reversed transfer has its reversal row.
+
+    A cancel or recall returns exactly the cargo sent, so a recall that returned more is reported here too.
+    """
     rows = world.ledger.rows
     mismatches = []
-    expected_status = {"cancel": "cancelled", "rollback": "rolled_back"}
+    expected_status = {"cancel": "cancelled", "recall": "cancelled", "rollback": "rolled_back"}
     reversed_by: dict[str, str] = {}
     for row in rows:
         if row.kind not in expected_status:
@@ -201,9 +243,9 @@ def reversal_mismatches(world: World) -> list[str]:
             mismatches.append(f"ledger: {row.tx_id} reverses {target}, a {original.status} {original.kind}")
             continue
         cargo, original_cargo = row.cargo, original.cargo
-        if row.kind == "cancel" and cargo != original_cargo:
+        if row.kind in ("cancel", "recall") and cargo != original_cargo:
             mismatches.append(
-                f"ledger: {row.tx_id} cancel cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
+                f"ledger: {row.tx_id} {row.kind} cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
             )
         elif row.kind == "rollback" and not (cargo.covers(Resources()) and original_cargo.covers(cargo)):
             mismatches.append(
