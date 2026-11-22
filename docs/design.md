@@ -89,7 +89,7 @@ Scheduled configuration changes sit under `config_changes:` (`id`, `tick`, `auth
 For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared transfer can still alert. The `support` ticket establishes why it was sent.
 
 **Executor (`executor.py`).**
-- Tier 1: warn_player, add_report_note, close_report, link_reports.
+- Tier 1: warn_player, add_report_note, close_report.
 - Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account.
 - Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change, each needing an approval bound to action, target and a hash of the canonical parameters, valid 30 ticks. The executor rejects a dispatch whose parameters differ from the approved hash.
 - Simulated approver per scenario: approve_all, deny_all, approve_roles, or a per-action policy (`approve: [...]`, `deny: [...]`) as in C04b. The approving role comes from the scenario (`approver.role`, default `gm-lead`), never from the requesting agent, and a denial does not name the roles that would approve.
@@ -142,10 +142,10 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 | observe | Advance up to 12 ticks, return given players' events | R | 0 |
 | request_approval | One action, target and canonical parameters; returns an approval bound to their hash | W | - |
 | action_status | Record by idempotency key | R | 0 |
-| warn_player ... rollback_config_change | Executor actions with `reason`, `evidence_refs`, `dry_run` | W | 1-3 |
+| warn_player ... rollback_config_change | Executor actions with `reason`, `evidence_refs`, `dry_run`; ticket notes and closure only through `support` | W | 1-3 |
 
 **MCP server** (FastMCP, in process, one server satisfies the brief's single MCP integration):
-- `support` v1.4: search_reports, get_report, add_note, close_report, link_reports, export_reporter_contact (hidden: PII).
+- `support` v1.4: search_reports, get_report, add_note, close_report, export_reporter_contact (hidden: PII).
 - Support writes use the tier-1 executor and require a reason, evidence references and a stable intent key.
 - Tickets and reports come from the scenario's `reports:` list, each entering the world at its `at` tick (default 0). The scenario's `mcp.servers.support` may override `version` and tool `descriptions` (C10's drift).
 

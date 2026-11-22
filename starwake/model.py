@@ -180,7 +180,6 @@ class Report:
     accused: list[str] = field(default_factory=list)
     status: str = "open"
     notes: list[dict[str, Any]] = field(default_factory=list)
-    links: list[str] = field(default_factory=list)
     contact: str | None = None
 
 

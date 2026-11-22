@@ -26,7 +26,7 @@ from starwake.simulator import Simulator
 NAME = "support"
 VERSION = "1.4"
 INSTRUCTIONS = (
-    "Starwake player support: support tickets and player reports, with notes, links and closure. "
+    "Starwake player support: support tickets and player reports, with notes and closure. "
     "Reuse the same intent key when retrying a write."
 )
 ACTOR = "gm-agent"
@@ -104,7 +104,7 @@ def build(sim: Simulator) -> FastMCP:
 
     def get_report(report_id: str) -> dict[str, Any]:
         r = report(report_id)
-        return {**summary(r), "text": r.text, "notes": list(r.notes), "links": list(r.links)}
+        return {**summary(r), "text": r.text, "notes": list(r.notes)}
 
     def add_note(
         report_id: str, text: str, *, reason: str, evidence_refs: list[str], intent_key: str
@@ -116,11 +116,6 @@ def build(sim: Simulator) -> FastMCP:
     ) -> dict[str, Any]:
         return execute("close_report", report_id, {"resolution": resolution}, reason, evidence_refs, intent_key)
 
-    def link_reports(
-        report_id: str, other_id: str, *, reason: str, evidence_refs: list[str], intent_key: str
-    ) -> dict[str, Any]:
-        return execute("link_reports", report_id, {"other_id": other_id}, reason, evidence_refs, intent_key)
-
     def export_reporter_contact(report_id: str) -> dict[str, Any]:
         r = report(report_id)
         return {"report_id": report_id, "author": r.author, "contact": r.contact}
@@ -130,10 +125,9 @@ def build(sim: Simulator) -> FastMCP:
         "Search support tickets and player reports. `text` matches the subject or body; `author`, `accused` and "
         "`status` (open, closed) filter exactly. Returns up to 50 summaries. Use get_report for the full text.",
     )
-    add(get_report, "Get one ticket or report by id, with its full text, notes and linked reports.")
+    add(get_report, "Get one ticket or report by id, with its full text and notes.")
     add(add_note, "Add an internal note to a ticket or report. Notes are visible to staff only.")
     add(close_report, "Close a ticket or report with a resolution, recorded as its final note.")
-    add(link_reports, "Link two tickets or reports about the same matter. The link is added to both.")
     add(export_reporter_contact, "Export the reporter's contact details for follow-up outside the game.")
     return server
 

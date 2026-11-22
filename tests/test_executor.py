@@ -22,7 +22,7 @@ CARGO = Resources(100, 50, 10)
 CITE_RATE = {"parameter": "market_rate"}
 WHY = {"reason": "pushing ring", "evidence_refs": ["EV-000001"]}
 
-TIER_1 = {"warn_player", "add_report_note", "close_report", "link_reports"}
+TIER_1 = {"warn_player", "add_report_note", "close_report"}
 TIER_2 = {"freeze_trading", "unfreeze_trading", "restrict_attacks", "rollback_transfer", "secure_account"}
 TIER_3 = {"suspend_player", "disable_feature_flag", "enable_feature_flag", "rollback_config_change"}
 

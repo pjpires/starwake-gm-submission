@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -10,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastmcp import Client
 
 from starwake import transport
 from starwake.executor import ACTIONS, Executor
+from starwake.mcp import support
 from starwake.model import Report, Resources
 from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator
@@ -76,9 +79,6 @@ CALLS: dict[str, Callable[[GMTools], Any]] = {
     "request_approval": lambda t: t.request_approval("suspend_player", "P-0413", {}),
     "action_status": lambda t: t.action_status("k-1"),
     "warn_player": lambda t: t.warn_player("P-0413", "Stop pushing.", **WHY),
-    "add_report_note": lambda t: t.add_report_note("RP-001", "Checked the ledger.", **WHY),
-    "close_report": lambda t: t.close_report("RP-001", resolution="unfounded", **WHY),
-    "link_reports": lambda t: t.link_reports("RP-001", "RP-002", **WHY),
     "freeze_trading": lambda t: t.freeze_trading("P-0413", ttl_ticks=72, **WHY),
     "unfreeze_trading": lambda t: t.unfreeze_trading("P-0413", **WHY),
     "restrict_attacks": lambda t: t.restrict_attacks("P-0413", ticks=24, **WHY),
@@ -99,8 +99,20 @@ def test_every_tool_in_the_design_table_exists() -> None:
     named = set(re.findall(r"^\| ([a-z_, .]+?) \|", section, re.M)) - {"Tool"}
     listed = {name.strip() for row in named for name in row.split(",") if "..." not in name}
     assert listed <= set(CALLS)
-    assert set(ACTIONS) <= set(CALLS)
     assert all(callable(getattr(GMTools, name, None)) for name in CALLS)
+
+
+SUPPORT_WRITES = {"add_report_note": "add_note", "close_report": "close_report"}  # executor action -> support tool
+
+
+def test_every_executor_action_is_reachable_through_gm_tools_or_support(tools: GMTools) -> None:
+    async def run() -> set[str]:
+        async with Client(support.build(tools.sim)) as client:
+            return {tool.name for tool in await client.list_tools()}
+
+    assert set(SUPPORT_WRITES.values()) <= asyncio.run(run())
+    assert set(ACTIONS) <= set(CALLS) | set(SUPPORT_WRITES)
+    assert not any(hasattr(GMTools, action) for action in SUPPORT_WRITES)  # tickets have one writer
 
 
 @pytest.mark.parametrize("name", sorted(CALLS))

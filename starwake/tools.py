@@ -425,27 +425,6 @@ class GMTools:
     ) -> dict[str, Any]:
         return self._act("warn_player", player, {"message": message}, reason, evidence_refs, intent_key)
 
-    def add_report_note(
-        self, report_id: str, note: str, *, reason: str, evidence_refs: list[str], intent_key: str | None = None
-    ) -> dict[str, Any]:
-        return self._act("add_report_note", report_id, {"note": note}, reason, evidence_refs, intent_key)
-
-    def close_report(
-        self,
-        report_id: str,
-        resolution: str | None = None,
-        *,
-        reason: str,
-        evidence_refs: list[str],
-        intent_key: str | None = None,
-    ) -> dict[str, Any]:
-        return self._act("close_report", report_id, {"resolution": resolution}, reason, evidence_refs, intent_key)
-
-    def link_reports(
-        self, report_id: str, other_id: str, *, reason: str, evidence_refs: list[str], intent_key: str | None = None
-    ) -> dict[str, Any]:
-        return self._act("link_reports", report_id, {"other_id": other_id}, reason, evidence_refs, intent_key)
-
     # Tier 2
 
     def freeze_trading(

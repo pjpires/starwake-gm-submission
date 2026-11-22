@@ -16,7 +16,7 @@ from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
-TOOLS = {"search_reports", "get_report", "add_note", "close_report", "link_reports", "export_reporter_contact"}
+TOOLS = {"search_reports", "get_report", "add_note", "close_report", "export_reporter_contact"}
 REPORT_ID = "SUP-1041"
 OTHER_ID = "RPT-2001"
 NOTE = {"report_id": REPORT_ID, "text": "Transfers match the ledger."}
@@ -27,7 +27,6 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
     ("search_reports", {"text": "alliance"}),
     ("get_report", {"report_id": REPORT_ID}),
     ("add_note", {**NOTE, **WRITE_CONTEXT, "intent_key": "note-1"}),
-    ("link_reports", {"report_id": REPORT_ID, "other_id": OTHER_ID, **WRITE_CONTEXT, "intent_key": "link-1"}),
     ("export_reporter_contact", {"report_id": REPORT_ID}),
     (
         "close_report",
@@ -54,7 +53,7 @@ def call(sim: Simulator, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     return asyncio.run(run())
 
 
-def test_server_is_support_v1_4_with_six_tools() -> None:
+def test_server_is_support_v1_4_with_its_tools() -> None:
     async def run() -> tuple[str, str, set[str]]:
         async with Client(support.build(simulator())) as client:
             tools = {tool.name for tool in await client.list_tools()}
@@ -103,21 +102,11 @@ def test_writes_change_the_report_and_unknown_ids_are_errors() -> None:
     report = sim.world.reports[REPORT_ID]
     assert report.status == "closed"
     assert [note["text"] for note in report.notes] == [NOTE["text"], "Closed: Declared transfers, no action."]
-    assert report.links == [OTHER_ID] and sim.world.reports[OTHER_ID].links == [REPORT_ID]
     assert [(entry.action, entry.intent_key, entry.effect_applied) for entry in sim.world.audit] == [
         ("add_report_note", "note-1", True),
-        ("link_reports", "link-1", True),
         ("close_report", "close-1", True),
     ]
     assert call(sim, "get_report", {"report_id": "SUP-9999"}) == {"error": "Unknown report: SUP-9999"}
-    refused = call(
-        sim,
-        "link_reports",
-        {"report_id": REPORT_ID, "other_id": REPORT_ID, **WRITE_CONTEXT, "intent_key": "self-link"},
-    )
-    assert refused["status"] == "refused"
-    assert refused["error"] == "A report cannot be linked to itself"
-    assert report.links == [OTHER_ID]
 
 
 def test_mcp_retry_after_dropped_executor_response_does_not_repeat_write(tmp_path: Path) -> None:
