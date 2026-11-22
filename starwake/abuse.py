@@ -105,6 +105,90 @@ def _ring(world: World, entry: dict[str, Any]) -> None:
             transport.depart(world, member.player_id, target, amount, travel)
 
 
+TAKEOVER_KEYS = frozenset({"victim", "mule", "device", "country", "ip", "start", "every", "amount", "travel", "onward"})
+ONWARD_KEYS = frozenset({"to", "start", "every", "amount", "travel"})
+
+
+def _validate_takeover(world: World, entry: dict[str, Any]) -> None:
+    unknown = sorted(set(entry) - TAKEOVER_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown takeover keys: {unknown}")
+    victim = world.player(entry["victim"])
+    mule = world.player(entry["mule"])
+    if mule is victim:
+        raise ValueError("Takeover mule must differ from the victim")
+    for key in ("device", "country"):
+        if not isinstance(entry.get(key), str):
+            raise ValueError(f"Takeover {key} is required")
+    if entry["device"] in victim.account.devices:
+        raise ValueError("Takeover device must be new to the victim")
+    if entry["country"] == victim.account.country:
+        raise ValueError("Takeover country must differ from the victim's")
+    if "ip" in entry and not isinstance(entry["ip"], str):
+        raise ValueError("Takeover ip must be a string")
+    _validate_schedule("Takeover", entry)
+
+    onward = entry.get("onward")
+    if onward is None:
+        return
+    unknown = sorted(set(onward) - ONWARD_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown takeover onward keys: {unknown}")
+    if "to" not in onward:
+        raise ValueError("Takeover onward needs a recipient")
+    recipient = world.player(onward["to"])
+    if recipient is victim or recipient is mule:
+        raise ValueError("Takeover onward recipient must differ from the victim and mule")
+    _validate_schedule("Takeover onward", onward)
+
+
+def _validate_schedule(name: str, entry: dict[str, Any]) -> None:
+    if int(entry.get("every", 1)) < 1:
+        raise ValueError(f"{name} every must be at least 1")
+    amount = Resources.from_dict(entry.get("amount"))
+    if not amount.covers(Resources()):
+        raise ValueError(f"{name} amount cannot be negative")
+    if amount.total() == 0:
+        raise ValueError(f"{name} amount must have a positive total")
+    if int(entry.get("travel", DEFAULT_TRAVEL)) < 1:
+        raise ValueError(f"{name} travel must be at least 1")
+    int(entry.get("start", 0))
+
+
+def _takeover(world: World, entry: dict[str, Any]) -> None:
+    """From `start`, every `every` ticks, the victim's account logs in from `device` and `country` and sends up to
+    `amount` of its stock to `mule`. The login IP is `ip`, or the mule's signup IP. Securing the victim ends both.
+
+    With `onward: {to, start, every, amount, travel}`, the mule sends up to `amount` of what it holds to `to`;
+    `start` and `travel` default to the takeover's. A frozen or suspended sender is refused and skips.
+    """
+    victim = world.player(entry["victim"])
+    travel = int(entry.get("travel", DEFAULT_TRAVEL))
+    start = int(entry.get("start", 0))
+    if _due(world, start, entry) and not victim.secured and not victim.suspended:
+        world.add_event(
+            "login",
+            player_id=victim.player_id,
+            ip=entry.get("ip", world.player(entry["mule"]).account.signup_ip),
+            device_id=entry["device"],
+            country=entry["country"],
+        )
+        _send_held(world, victim.player_id, entry["mule"], entry, travel)
+    onward = entry.get("onward")
+    if onward is not None and _due(world, int(onward.get("start", start)), onward):
+        _send_held(world, entry["mule"], onward["to"], onward, int(onward.get("travel", travel)))
+
+
+def _due(world: World, start: int, entry: dict[str, Any]) -> bool:
+    return world.tick >= start and (world.tick - start) % int(entry.get("every", 1)) == 0
+
+
+def _send_held(world: World, sender: str, recipient: str, entry: dict[str, Any], travel: int) -> None:
+    cargo = world.planet_of(sender).stock.min(Resources.from_dict(entry.get("amount")))
+    if cargo.total():
+        transport.depart(world, sender, recipient, cargo, travel)
+
+
 def _validate_change(name: str, spec: Any) -> None:
     if not isinstance(spec, dict):
         raise ValueError(f"Exploit {name} must be a config change")
@@ -185,4 +269,8 @@ def _exploit(world: World, entry: dict[str, Any]) -> None:
             world.exploit_recalls.setdefault(recall_tick, []).append(sent.tx_id)
 
 
-PATTERNS = {"ring": (_validate_ring, _ring), "exploit": (_validate_exploit, _exploit)}
+PATTERNS = {
+    "ring": (_validate_ring, _ring),
+    "exploit": (_validate_exploit, _exploit),
+    "takeover": (_validate_takeover, _takeover),
+}

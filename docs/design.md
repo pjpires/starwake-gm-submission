@@ -73,7 +73,11 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 - `ring` (accounts, device, login_sync, target, push_every, amount);
 - `bashing` (attacker, victim, count, window);
 - `exploit` (change, decoy, exploiters, accidental, cargo, every, travel, recall_after, start): `change` and `decoy` are scheduled like `config_changes:` entries; `change` raises `recall_cargo_multiplier` above 1, `decoy` leaves it alone, and the scenario declares flag `fleet_recall_v2`. While recalls multiply cargo, each exploiter sends `cargo` to the next exploiter every `every` ticks and recalls it `recall_after` ticks later; the accidental player sends and recalls once at its `tick`;
-- `takeover` (victim, mule, device, country);
+- `takeover` (victim, mule, device, country, ip, every, amount, travel, start, onward): the victim's account logs in
+  from the new device and country (by default from the mule's signup IP) and sends up to `amount` of its stock to the mule.
+  Securing the victim stops the drain and its new-device logins.
+  The optional `onward` leg (to, every, amount) sends up to its own `amount` from the mule to a third player, reducing
+  what a later rollback can recover. Each configured leg requires a positive cargo total.
 - `report` (reporter, accused, text).
 
 Each stops on its blocking state (frozen or suspended sender; for `exploit`, also flag off or the change rolled back, after which a fleet already in flight is recalled at the multiplier then live); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` inject noise and tool failures: `tools.fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (retryable), `tools.unavailable: [<tool or service>]` fails every call to it, `support` covering every `support.*` tool (not retryable). A failed call never runs, is traced and costs a tick. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
