@@ -155,6 +155,16 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 
 ## 4. Agent layer by milestone
 
+Each agent version contains the previous one, as the brief's milestones evolve one system:
+
+| Version | Adds | Course sessions |
+|---|---|---|
+| v1 | Tools, evidence checks, one agent, MCP gatekeeper | 1–3 |
+| v2 | v1 plus hooks, PII masking and memory | 4–6 |
+| v3 | v2 plus orchestrator, specialists, verifier and resume | 7–9 |
+
+One builder assembles every version in the same order: the shared tools, then the v2 layers (on for v2 and v3), then the shape (one agent for v1 and v2; orchestrator and specialists for v3, each with the v2 layers). Each comparison therefore isolates one step: v1 to v2 measures the guards and memory, v2 to v3 the team and resume. The judge (M2) is not an agent layer: it is part of evaluation, runs after grading with one configuration, and scores eligible artifacts of every version alike. With the v2 layers off, v1's prompt and tool definitions stay identical.
+
 **M1, v1: single agent.**
 - `GMDeps`: tools and identity in M1; memory added in M2, checkpoint in M3. Native tools plus MCP via the gatekeeper.
 - Every write goes through a typed `ActionProposal` (action, target, params, evidence_refs) validated in code before dispatch; an invented ref or missing evidence is rejected with ModelRetry.
@@ -200,7 +210,7 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 
 Preserve milestone Git tags and immutable run artifacts; do not maintain three separate applications. Each artifact records code revision, dependency lock, model identifier/settings, scenario/check versions, seed, initial-state hash, memory snapshot, call/token limits, elapsed ticks, outcomes and trace. C07 uses paired, declared memory snapshots for its with- and without-memory comparison.
 
-**One simulator, one grader, three agent versions.** Comparison runs use a single pinned simulator and grader revision so every version is scored under the same rules. The harness runs the v1, v2 and v3 capability sets on that revision (`gm run C01 --agent v1`). The `m1`, `m2` and `m3` Git tags capture milestone code snapshots. Freeze each agent version's code after its milestone and rerun a small sample from each tag to confirm the matching agent version reproduces its results. Record unsupported capabilities explicitly.
+**One simulator, one grader, three agent versions.** Comparison runs use a single pinned simulator and grader revision so every version is scored under the same rules. The harness runs the v1, v2 and v3 capability sets on that revision (`gm run C01 --agent v1`). The `m1`, `m2` and `m3` Git tags record the code each milestone shipped; comparisons do not run from them. Every version runs through the builder on the comparison revision. Cross-version pass rates, regressions and the adopt rule use core checks only; checks tagged `since: v2` or `since: v3` are reported separately as capability coverage, so a v3 run failing a v3-only check is not an outcome regression against v2. Record unsupported capabilities explicitly.
 
 Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Report capability coverage separately. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical world states across agents. Held-out results remain separate; once used to tune, they cease to be held out.
 
