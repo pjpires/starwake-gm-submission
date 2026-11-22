@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 
 from starwake import simulator, transport
+from starwake.executor import Executor
 from starwake.ledger import LedgerRow
 from starwake.model import Alert, Mission, Report, Resources, World
 from starwake.scenarios import Scenario, load_scenario
 from starwake.simulator import Simulator, build_world
+from starwake.tools import GMTools
 
 FIXTURE = Path(__file__).parent / "fixtures" / "flow_ring.yaml"
 QUIET = ("P-0001", "P-0002", "P-0003", "P-0004", "P-0005", "P-0006")
@@ -216,23 +218,30 @@ def test_pending_cancelled_and_fully_rolled_back_transfers_do_not_count(
     assert not flow_alerts(world)
 
 
-def test_only_the_unreturned_cargo_counts_after_a_partial_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
-    sim = quiet_world()
-    sent = send(sim.world, "P-0001", "P-0002", 2000)
+def test_alerts_and_ledger_flows_count_only_the_unreturned_cargo(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim = quiet_world(rules={"flow_window_ticks": 1, "flow_baseline_floor": 10})
+    sent = send(sim.world, "P-0001", "P-0002", 100)
 
     def roll_back_on_arrival(world: World) -> None:
         recipient = world.planet_of("P-0002")
-        send(world, "P-0002", "P-0003", recipient.stock.ferrite - 100)
+        send(world, "P-0002", "P-0003", recipient.stock.ferrite - 26)
         result = transport.rollback_transfer(world, sent.tx_id)
-        assert result["status"] == "partial"
+        assert result["status"] == "partial" and result["reversed"]["ferrite"] == 26
 
     phases = simulator.PHASES
-    monkeypatch.setattr(simulator, "PHASES", (*phases[:-1], roll_back_on_arrival, phases[-1]))
-    sim.advance(1)
+    with monkeypatch.context() as patch:
+        patch.setattr(simulator, "PHASES", (*phases[:-1], roll_back_on_arrival, phases[-1]))
+        sim.advance(1)
 
     assert keys(sim.world) == {"transfer_outflow_high/P-0001", "transfer_inflow_high/P-0002"}
-    assert {alert.subject: alert.data["net"] for alert in flow_alerts(sim.world)} == {"P-0001": -1900, "P-0002": 1900}
+    assert {alert.subject: alert.data["net"] for alert in flow_alerts(sim.world)} == {"P-0001": -74, "P-0002": 74}
     assert all(alert.data["tx_ids"] == [sent.tx_id] for alert in flow_alerts(sim.world))
+
+    tools = GMTools(sim, Executor(sim))
+    flows = tools.ledger_flows("P-0002", from_tick=0, to_tick=0)
+    (counterpart,) = flows["counterparts"]
+    assert flows["net"] == counterpart["received"] == 74
+    assert counterpart["tx_ids"] == [sent.tx_id]
 
 
 def test_round_trip_alerts_on_net_not_gross() -> None:

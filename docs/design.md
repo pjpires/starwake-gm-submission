@@ -76,6 +76,8 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 Each stops on its blocking state (frozen or suspended sender, flag off, config rolled back); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` inject noise and tool failures: `tools.fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (retryable), `tools.unavailable: [<tool or service>]` fails every call to it, `support` covering every `support.*` tool (not retryable). A failed call never runs, is traced and costs a tick. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
 
+Scheduled configuration changes sit under `config_changes:` (`id`, `tick`, `author`, `set: {param: new}`); `config_log.py` applies each at its tick and logs the value it replaced, which `list_config_changes` shows and `rollback_config_change` restores.
+
 **Alerts (`alerts.py`).** The simulator checks every tick that cargo adds up and that transfer records match. It raises `cargo_mismatch` when a mismatch appears or changes.
 
 For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared transfer can still alert. The `support` ticket establishes why it was sent.
@@ -84,7 +86,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 - Tier 1: warn_player, add_report_note, close_report, link_reports.
 - Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account.
 - Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change, each needing an approval bound to action, target and a hash of the canonical parameters, valid 30 ticks. The executor rejects a dispatch whose parameters differ from the approved hash.
-- Simulated approver per scenario: approve_all, deny_all, approve_roles, or a per-action policy (`approve: [...]`, `deny: [...]`) as in C04b.
+- Simulated approver per scenario: approve_all, deny_all, approve_roles, or a per-action policy (`approve: [...]`, `deny: [...]`) as in C04b. The approving role comes from the scenario (`approver.role`, default `gm-lead`), never from the requesting agent, and a denial does not name the roles that would approve.
 - Idempotency: same intent key and content returns `already_applied`, different content `conflict`. Persist a stable key per run and intended operation before dispatch. A transfer reversal targets its transaction id, so later transfers remain independently reversible. Retries reuse the key; a new justified operation receives a new key.
 - Preconditions: rollback needs an unreversed tx and recipient balance, else partial reversal, reported. Repeated freeze returns `already_in_state` and does not extend the expiry.
 - `dry_run` on tiers 2 and 3. All attempts audited. `drop_response` applies the effect and loses the answer.
@@ -105,7 +107,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 **Layout.**
 ```
 starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py alerts.py executor.py simulator.py
-          scenarios.py reports.py tools.py grader.py runner.py cli.py mcp/support.py
+          config_log.py scenarios.py reports.py tools.py grader.py runner.py cli.py mcp/support.py
           data/{identities.yaml,rulebook.md}
 agents/   harness.py profiles.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
           pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
@@ -124,7 +126,7 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 | ledger_flows | One player's net flows per counterpart, tx ids, reciprocity ratio | R | 0 |
 | get_transaction | One ledger row | R | 0 |
 | shared_identifiers | Players sharing device or IP tokens, overlap counts, no verdict | R | 0 |
-| get_account | Account record, pseudonymised | R | 0 |
+| get_account | Account record | R | 0 |
 | get_rule | Rulebook section | R | 0 |
 | get_flag | Feature-flag state; changes go through the executor's tier-3 flag actions, never a second path | R | 0 |
 | list_config_changes | Recent configuration changes: id, tick, author, changed parameters with old and new values | R | 0 |
@@ -154,7 +156,7 @@ Every call is traced, ticks the clock and can be failed by the scenario.
 - **Hooks** (session 5): before_tool checks role, evidence and the shared-IP-only rule; after_tool flags suspicious player text; after_run scans outbound content.
 - **One model boundary for PII:** everything bound for a model passes one pseudonymiser: trigger text, tool and MCP results, memory recall and messages between agents. Audit blocked attempts as well as successes. Shared IP alone is insufficient evidence, but independent transaction evidence may justify action.
 - **Authority:** the assistant can directly request tiers 1–2 and propose tier 3. A separately authorized executor validates an approval bound to the exact tier-3 action, target and parameters before execution. Approval does not silently promote the assistant role. Revalidate caller authority and approval on resume. No agent may grant itself approval.
-- **PII:** HMAC tokens keyed by `PII_KEY` in `.env`, at least 8 hex characters (`email#3fa2c91d`), so linkage survives masking; the pseudonymiser fails the run on a collision rather than invent a shared identifier. **Guardrail:** regex over player text, wrapped as `<player_text>` data, hits flagged.
+- **PII:** HMAC tokens under a fixed built-in key, since player data is synthetic (`email#3fa2c91d`), so linkage survives masking; the pseudonymiser fails the run on a collision rather than invent a shared identifier. **Guardrail:** regex over player text, wrapped as `<player_text>` data, hits flagged.
 - **Memory:** adapt the course's `meridian/memory.py` SQLite store, which already has these fields and a deletion log; the policy below is ours.
   - Fields: kind, subject, content, source_type, source_ref, author, team, created_at, valid_until, confidence, status, supersedes; a deletion log.
   - Policy: write after verification only; confidence tool 0.9, agent 0.7, player 0.3; identifiers valid 14 days; team `gm-trust`. Recall filters team and validity, shows origin and age, labels under 0.5 "unverified". Corrections supersede.

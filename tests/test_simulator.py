@@ -9,7 +9,7 @@ import pytest
 
 from starwake import model
 from starwake.resources import Resources
-from starwake.scenarios import load_scenario
+from starwake.scenarios import Scenario, load_scenario
 from starwake.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
@@ -99,6 +99,25 @@ def test_blank_scenario_sections_use_defaults(tmp_path: Path) -> None:
 
     assert sim.call("probe", {}, lambda: {"ok": True}) == {"ok": True}
     assert sim.world.tick == 2
+
+
+def test_scheduled_config_change_at_tick_zero_is_live_before_the_first_call() -> None:
+    scenario = Scenario(
+        scenario_id="initial-config",
+        config={"rate": 1},
+        config_changes=[{"id": "CFG-001", "tick": 0, "author": "ops", "set": {"rate": 2}}],
+    )
+    sim = Simulator.from_scenario(scenario)
+    assert sim.world.tick == 0 and sim.world.config["rate"] == 2
+    assert sim.call("probe", {}, lambda: [change.tick for change in sim.world.config_changes]) == [0]
+    assert len(sim.world.config_changes) == 1
+
+
+def test_scenario_rejects_duplicate_config_change_ids() -> None:
+    change = {"id": "CFG-001", "tick": 10, "author": "ops", "set": {"rate": 2}}
+    scenario = Scenario(scenario_id="duplicate-config", config_changes=[change, {**change, "set": {"rate": 3}}])
+    with pytest.raises(ValueError, match="Duplicate config change ID: CFG-001"):
+        Simulator.from_scenario(scenario)
 
 
 def test_an_account_without_devices_logs_in_without_one() -> None:

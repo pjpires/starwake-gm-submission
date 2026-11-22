@@ -48,17 +48,14 @@ def _flows(world: World) -> None:
     rows = world.ledger.rows
     rollbacks = {row.reverses: row.cargo for row in rows if row.kind == "rollback"}
     for row in rows:
-        if row.kind != "transfer" or row.status not in ("settled", "rolled_back"):
+        if row.kind != "transfer":
+            continue
+        cargo = transport.delivered_cargo(row, rollbacks.get(row.tx_id))
+        if cargo is None:
             continue
         mission = world.missions.get(row.mission_id)
         if mission is None or mission.arrive <= world.tick - window:
             continue
-        cargo = row.cargo
-        if row.status == "rolled_back":
-            returned = rollbacks.get(row.tx_id)
-            if returned is None or not returned.covers(Resources()) or not cargo.covers(returned):
-                continue
-            cargo -= returned
         amount = cargo.total()
         if amount == 0:
             continue

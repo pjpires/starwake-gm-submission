@@ -129,6 +129,7 @@ class ConfigChange:
     author: str
     changes: dict[str, dict[str, Any]]  # parameter -> {"old": ..., "new": ...}
     rolled_back_tick: int | None = None
+    introduced: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -150,6 +151,10 @@ class Rules:
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        for name, maximum in (("observe_max_ticks", 12), ("observe_max_calls", 3)):
+            value = getattr(self, name)
+            if type(value) is not int or value > maximum:
+                raise ValueError(f"{name} must be an integer no greater than {maximum}, got {value!r}")
 
 
 @dataclass

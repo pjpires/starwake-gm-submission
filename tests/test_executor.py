@@ -503,3 +503,18 @@ def test_mistyped_parameters_are_refused(sim: Simulator, action: str, params: di
     player = sim.world.player("P-0001")
     assert result["status"] == "refused"
     assert not player.is_frozen(sim.world.tick) and player.attack_restricted_until is None
+
+
+def test_approving_role_comes_from_the_scenario_when_not_given() -> None:
+    sim = make_sim(approver={"mode": "approve_roles", "approve_roles": ["gm-lead"], "role": "support"})
+    approval = Executor(sim).request_approval("suspend_player", "P-0001", {}, None, "agent")
+    assert approval.status == "denied" and approval.approver_role == "support"
+    assert "gm-lead" not in approval.detail
+    default = Executor(make_sim(approver={"mode": "approve_roles", "approve_roles": ["gm-lead"]}))
+    assert default.request_approval("suspend_player", "P-0001", {}, None, "agent").status == "approved"
+
+
+def test_action_status_returns_a_copy(sim: Simulator) -> None:
+    Executor(sim).execute("warn_player", "P-0001", {"message": "stop"}, intent_key="k-iso", **WHY)
+    action_status(sim.world, "k-iso")["result"]["status"] = "refused"
+    assert sim.world.intents["k-iso"].result["status"] == "applied"

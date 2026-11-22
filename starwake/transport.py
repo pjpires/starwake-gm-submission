@@ -125,6 +125,18 @@ def rollback_transfer(world: World, tx_id: str) -> dict[str, Any]:
     return result
 
 
+def delivered_cargo(transfer: LedgerRow, returned: Resources | None) -> Resources | None:
+    """Cargo still delivered, or None for unsettled transfers and invalid reversals."""
+    cargo = transfer.cargo
+    if transfer.status == "settled":
+        return cargo
+    if transfer.status != "rolled_back" or returned is None:
+        return None
+    if not returned.covers(Resources()) or not cargo.covers(returned):
+        return None
+    return cargo - returned
+
+
 def cargo_mismatches(world: World) -> list[str]:
     """Stock plus cargo in flight must equal the starting stock plus everything produced, less what builds spent."""
     held = sum((planet.stock for planet in world.planets.values()), Resources())

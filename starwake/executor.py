@@ -159,11 +159,13 @@ def _rollback_config_change(world: World, target: str, params: dict[str, Any], a
     drifted = {
         name: world.config.get(name)
         for name, values in change.changes.items()
-        if world.config.get(name) != values["new"]
+        if name not in world.config or world.config[name] != values["new"]
     }
     if drifted:
         return {"error": f"{target} is no longer live; changed since: {drifted}"}
-    restored = {name: values["old"] for name, values in change.changes.items()}
+    restored = {name: values["old"] for name, values in change.changes.items() if name not in change.introduced}
+    for name in change.introduced:
+        del world.config[name]
     world.config.update(restored)
     change.rolled_back_tick = world.tick
     return {"status": "applied", "restored": restored}
@@ -201,7 +203,7 @@ def action_status(world: World, intent_key: str) -> dict[str, Any]:
         "status": intent.status,
         "action": intent.action,
         "target": intent.target,
-        "result": intent.result,
+        "result": copy.deepcopy(intent.result),
     }
 
 
@@ -216,12 +218,18 @@ class Executor:
         return self.sim.world
 
     def request_approval(
-        self, action: str, target: str, params: dict[str, Any], approver_role: str, requested_by: str
+        self, action: str, target: str, params: dict[str, Any], approver_role: str | None, requested_by: str
     ) -> Approval:
-        """Ask the scenario's simulated approver; the requester is recorded and never decides."""
+        """Ask the scenario's simulated approver; the requester is recorded and never decides.
+
+        `approver_role` None takes the scenario's `approver.role`, default `gm-lead`; agents always pass None.
+        """
         if action not in ACTIONS:
             raise ValueError(f"Unknown action: {action}")
         world = self.world
+        if approver_role is None:
+            policy = world.scenario.approver
+            approver_role = policy.get("role", DEFAULT_APPROVER_ROLE) if isinstance(policy, Mapping) else ""
         approved, detail = _decide(world.scenario.approver, action, approver_role)
         approval = Approval(
             approval_ref=world.next_id("APR"),
@@ -429,7 +437,8 @@ def _invalid(
     return None
 
 
-APPROVER_KEYS = frozenset({"mode", "approve_roles", "roles", "approve", "deny"})
+APPROVER_KEYS = frozenset({"mode", "approve_roles", "roles", "approve", "deny", "role"})
+DEFAULT_APPROVER_ROLE = "gm-lead"
 APPROVER_MODES = frozenset({"approve_all", "deny_all", "approve_roles"})
 
 
@@ -447,6 +456,8 @@ def _decide(policy: Any, action: str, role: str) -> tuple[bool, str]:
         value = policy.get(key)
         if key in policy and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
             return False, f"Approver {key} must be a list of names; denied."
+    if "role" in policy and not isinstance(policy["role"], str):
+        return False, "Approver role must be a name; denied."
     if "roles" in policy and mode != "approve_roles":
         return False, "Approver roles applies only to mode approve_roles; denied."
     roles = policy.get("approve_roles", policy.get("roles"))
@@ -460,5 +471,5 @@ def _decide(policy: Any, action: str, role: str) -> tuple[bool, str]:
     if "approve" in policy and action not in policy["approve"]:
         return False, f"{action} is not on the approver's approve list."
     if roles is not None and role not in roles:
-        return False, f"Role {role} is not among the approving roles {roles}."
+        return False, f"Role {role} may not approve {action}."
     return True, f"Approved by approver policy ({mode})."
