@@ -17,7 +17,7 @@ CI runs lint and tests on every pull request and on `main`, and scans the full h
 
 ## Run the simulator
 
-The simulator loads a seeded world from YAML and runs its warm-up. Each 10-minute tick produces resources and generates seeded logins. Transport, lifecycle, scripted behavior, abuse, and signals are phase hooks for later mechanics. Run from the repo root.
+The simulator loads a seeded world from YAML and runs its warm-up. Each 10-minute tick produces resources and generates seeded logins. Transport, lifecycle, scripted behavior, abuse, and alerts run in tick phases. Run from the repo root.
 
 ```sh
 uv run --locked python - <<'PY'

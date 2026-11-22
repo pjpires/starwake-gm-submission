@@ -57,7 +57,7 @@ def test_freeze_cancels_each_pending_transfer_once(world: World) -> None:
     cancels = [row for row in world.ledger.rows if row.kind == "cancel"]
     assert sorted(row.reverses for row in cancels) == [first.tx_id, second.tx_id]
     assert world.ledger.get(other.tx_id).status == "pending"
-    assert transport.cargo_breaches(world) == [] and transport.ledger_breaches(world) == []
+    assert transport.cargo_mismatches(world) == [] and transport.ledger_mismatches(world) == []
 
 
 # TTL, expiry and account status ----------------------------------------------------------------

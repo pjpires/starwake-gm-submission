@@ -10,7 +10,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from starwake import abuse, behaviours, lifecycle, signals, transport
+from starwake import abuse, alerts, behaviours, lifecycle, transport
 from starwake.clock import SimClock
 from starwake.model import Account, FeatureFlags, Planet, Player, Rules, ToolCall, World
 from starwake.resources import Resources
@@ -18,13 +18,13 @@ from starwake.scenarios import Scenario, load_scenario
 
 DEFAULT_LOGIN_RATE = 0.05
 
-# Order within a tick: cargo lands and freezes lapse before anyone acts; signals see the result.
+# Cargo lands and freezes lapse before anyone acts, so alerts reflect the completed tick.
 PHASES: tuple[Callable[[World], None], ...] = (
     transport.step,
     lifecycle.step,
     behaviours.step,
     abuse.step,
-    signals.step,
+    alerts.step,
 )
 
 

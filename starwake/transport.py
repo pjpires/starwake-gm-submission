@@ -125,7 +125,7 @@ def rollback_transfer(world: World, tx_id: str) -> dict[str, Any]:
     return result
 
 
-def cargo_breaches(world: World) -> list[str]:
+def cargo_mismatches(world: World) -> list[str]:
     """Stock plus cargo in flight must equal the starting stock plus everything produced, less what builds spent."""
     held = sum((planet.stock for planet in world.planets.values()), Resources())
     in_flight = _in_flight(world)
@@ -135,15 +135,41 @@ def cargo_breaches(world: World) -> list[str]:
     return [f"cargo: stock {held.to_dict()} + in flight {in_flight.to_dict()} != {expected.to_dict()}"]
 
 
-def ledger_breaches(world: World) -> list[str]:
-    """Check pending cargo and the references, statuses and amounts of reversals."""
-    rows = world.ledger.rows
-    breaches = []
-    pending = sum((r.cargo for r in rows if r.kind == "transfer" and r.status == "pending"), Resources())
+def cargo_gap(world: World) -> Resources:
+    """How far stock plus cargo in flight is from that expected total; zero when cargo adds up."""
+    held = sum((planet.stock for planet in world.planets.values()), Resources())
+    return held + _in_flight(world) - (world.initial_stock + world.produced - world.consumed)
+
+
+def pending_gap(world: World) -> Resources:
+    """How far the pending transfer rows are from the cargo actually in flight; zero when they match."""
+    pending = sum((r.cargo for r in world.ledger.rows if r.kind == "transfer" and r.status == "pending"), Resources())
+    return pending - _in_flight(world)
+
+
+def ledger_mismatches(world: World) -> list[str]:
+    """Check cargo in flight, transfer mission references and reversals."""
+    mismatches = []
+    pending = sum((r.cargo for r in world.ledger.rows if r.kind == "transfer" and r.status == "pending"), Resources())
     in_flight = _in_flight(world)
     if pending != in_flight:
-        breaches.append(f"ledger: pending rows {pending.to_dict()} != in flight {in_flight.to_dict()}")
+        mismatches.append(f"ledger: pending rows {pending.to_dict()} != in flight {in_flight.to_dict()}")
+    return mismatches + mission_mismatches(world) + reversal_mismatches(world)
 
+
+def mission_mismatches(world: World) -> list[str]:
+    """Report delivered transfers whose mission no longer provides an arrival tick."""
+    return [
+        f"ledger: {row.tx_id} references missing mission {row.mission_id}"
+        for row in world.ledger.rows
+        if row.kind == "transfer" and row.status in ("settled", "rolled_back") and row.mission_id not in world.missions
+    ]
+
+
+def reversal_mismatches(world: World) -> list[str]:
+    """Every reversal undoes exactly one transfer, once, and every reversed transfer has its reversal row."""
+    rows = world.ledger.rows
+    mismatches = []
     expected_status = {"cancel": "cancelled", "rollback": "rolled_back"}
     reversed_by: dict[str, str] = {}
     for row in rows:
@@ -151,31 +177,31 @@ def ledger_breaches(world: World) -> list[str]:
             continue
         target = row.reverses
         if target in reversed_by:
-            breaches.append(f"ledger: {target} reversed twice ({reversed_by[target]}, {row.tx_id})")
+            mismatches.append(f"ledger: {target} reversed twice ({reversed_by[target]}, {row.tx_id})")
             continue
         reversed_by[target] = row.tx_id
         try:
             original = world.ledger.get(target)
         except KeyError:
-            breaches.append(f"ledger: {row.tx_id} reverses unknown {target}")
+            mismatches.append(f"ledger: {row.tx_id} reverses unknown {target}")
             continue
         if original.kind != "transfer" or original.status != expected_status[row.kind]:
-            breaches.append(f"ledger: {row.tx_id} reverses {target}, a {original.status} {original.kind}")
+            mismatches.append(f"ledger: {row.tx_id} reverses {target}, a {original.status} {original.kind}")
             continue
         cargo, original_cargo = row.cargo, original.cargo
         if row.kind == "cancel" and cargo != original_cargo:
-            breaches.append(
+            mismatches.append(
                 f"ledger: {row.tx_id} cancel cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
             )
         elif row.kind == "rollback" and not (cargo.covers(Resources()) and original_cargo.covers(cargo)):
-            breaches.append(
+            mismatches.append(
                 f"ledger: {row.tx_id} rollback cargo {cargo.to_dict()} outside zero to "
                 f"{target} cargo {original_cargo.to_dict()}"
             )
     for row in rows:
         if row.kind == "transfer" and row.status in ("cancelled", "rolled_back") and row.tx_id not in reversed_by:
-            breaches.append(f"ledger: {row.tx_id} is {row.status} with no reversal row")
-    return breaches
+            mismatches.append(f"ledger: {row.tx_id} is {row.status} with no reversal row")
+    return mismatches
 
 
 def _reversal(world: World, kind: str, original: LedgerRow, cargo: Resources) -> LedgerRow:

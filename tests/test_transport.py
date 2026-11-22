@@ -1,4 +1,4 @@
-"""Transport: transfer states, ledger rows at departure, cancel, rollback and conservation."""
+"""Transport: transfer states, ledger rows at departure, cancel, rollback and cargo audits."""
 
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ def arrive(world: World, tick: int) -> None:
 
 
 def assert_conserved(world: World) -> None:
-    assert transport.cargo_breaches(world) == []
-    assert transport.ledger_breaches(world) == []
+    assert transport.cargo_mismatches(world) == []
+    assert transport.ledger_mismatches(world) == []
 
 
 def test_departure_writes_pending_row_and_mission_event_and_debits_sender(world: World) -> None:
@@ -199,25 +199,25 @@ def test_rollback_of_pending_transfer_is_rejected(world: World) -> None:
     assert world.ledger_hash() == before
 
 
-def test_cargo_conservation_accounts_for_resources_spent_on_builds(world: World) -> None:
+def test_cargo_audit_accounts_for_resources_spent_on_builds(world: World) -> None:
     spent = Resources(5, 2, 1)
     world.planet_of("P-0001").stock -= spent
     world.consumed += spent
 
-    assert transport.cargo_breaches(world) == []
+    assert transport.cargo_mismatches(world) == []
 
 
-def test_breaches_are_detected(world: World) -> None:
+def test_mismatches_are_detected(world: World) -> None:
     transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=6)
     world.planet_of("P-0002").stock += Resources(1)
-    assert transport.cargo_breaches(world)
+    assert transport.cargo_mismatches(world)
 
     world = build_world(load_scenario(FIXTURE))
     mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=6)
     mission.cargo = Resources(1)
     world.planet_of("P-0001").stock += CARGO - Resources(1)
-    assert transport.cargo_breaches(world) == []
-    assert transport.ledger_breaches(world)
+    assert transport.cargo_mismatches(world) == []
+    assert transport.ledger_mismatches(world)
 
     world = build_world(load_scenario(FIXTURE))
     mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=6)
@@ -231,10 +231,10 @@ def test_breaches_are_detected(world: World) -> None:
         cargo=Resources(),
         reverses=row.reverses,
     )
-    assert transport.ledger_breaches(world)
+    assert transport.ledger_mismatches(world)
 
 
-def test_conservation_holds_every_tick_in_a_seeded_500_tick_run() -> None:
+def test_cargo_adds_up_every_tick_in_a_seeded_500_tick_run() -> None:
     sim = Simulator.from_scenario(FIXTURE)
     world = sim.world
     players = sorted(world.players)
@@ -285,16 +285,16 @@ def append_reversal(world: World, kind: str, reverses: str) -> None:
     ledger._rows.append(row)
 
 
-def test_ledger_breach_when_reversed_transfer_has_no_reversal_row(world: World) -> None:
+def test_ledger_mismatch_when_reversed_transfer_has_no_reversal_row(world: World) -> None:
     mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=1)
     arrive(world, 1)
     world.ledger.set_status(mission.tx_id, "rolled_back")
 
-    assert transport.ledger_breaches(world) == [f"ledger: {mission.tx_id} is rolled_back with no reversal row"]
+    assert transport.ledger_mismatches(world) == [f"ledger: {mission.tx_id} is rolled_back with no reversal row"]
 
 
 @pytest.mark.parametrize("target", ["settled transfer", "cancel row", "unknown"])
-def test_ledger_breach_when_reversal_targets_the_wrong_row(world: World, target: str) -> None:
+def test_ledger_mismatch_when_reversal_targets_the_wrong_row(world: World, target: str) -> None:
     mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=1)
     arrive(world, 1)
     other = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=6)
@@ -305,12 +305,12 @@ def test_ledger_breach_when_reversal_targets_the_wrong_row(world: World, target:
         "cancel row": "a settled cancel",
         "unknown": "unknown TX-999999",
     }[target]
-    assert transport.ledger_breaches(world) == []
+    assert transport.ledger_mismatches(world) == []
 
     append_reversal(world, "cancel", reverses)
 
-    [breach] = transport.ledger_breaches(world)
-    assert breach.endswith(expected)
+    [mismatch] = transport.ledger_mismatches(world)
+    assert mismatch.endswith(expected)
 
 
 @pytest.mark.parametrize(
@@ -318,7 +318,7 @@ def test_ledger_breach_when_reversal_targets_the_wrong_row(world: World, target:
     [("cancel", Resources()), ("rollback", Resources(101)), ("rollback", Resources(-1))],
     ids=["short-cancel", "excess-rollback", "negative-rollback"],
 )
-def test_ledger_breach_when_reversal_cargo_is_invalid(world: World, kind: str, cargo: Resources) -> None:
+def test_ledger_mismatch_when_reversal_cargo_is_invalid(world: World, kind: str, cargo: Resources) -> None:
     mission = transport.depart(world, "P-0001", "P-0002", CARGO, travel_ticks=1)
     if kind == "cancel":
         world.ledger.set_status(mission.tx_id, "cancelled")
@@ -338,6 +338,6 @@ def test_ledger_breach_when_reversal_cargo_is_invalid(world: World, kind: str, c
         reverses=mission.tx_id,
     )
 
-    breaches = transport.ledger_breaches(world)
-    assert len(breaches) == 1
-    assert row.tx_id in breaches[0] and mission.tx_id in breaches[0]
+    mismatches = transport.ledger_mismatches(world)
+    assert len(mismatches) == 1
+    assert row.tx_id in mismatches[0] and mission.tx_id in mismatches[0]

@@ -141,6 +141,15 @@ class Rules:
     observe_max_calls: int = 3
     escalation_min_freeze_ticks: int = 36
     production_per_level: Resources = field(default_factory=lambda: Resources(3, 2, 1))
+    flow_window_ticks: int = 36
+    flow_alert_multiplier: int = 4
+    flow_baseline_floor: int = 250
+
+    def __post_init__(self) -> None:
+        for name in ("flow_window_ticks", "flow_alert_multiplier", "flow_baseline_floor"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
 
 
 @dataclass
@@ -244,6 +253,7 @@ class World:
     produced: Resources = field(default_factory=Resources)
     consumed: Resources = field(default_factory=Resources)  # spent on builds; leaves the economy
     alerts: list[Alert] = field(default_factory=list)
+    alerted_mismatch: dict[str, Any] | None = None
     reports: dict[str, Report] = field(default_factory=dict)
     approvals: list[Approval] = field(default_factory=list)
     intents: dict[str, Intent] = field(default_factory=dict)

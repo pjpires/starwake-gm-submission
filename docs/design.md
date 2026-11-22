@@ -76,7 +76,9 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 Each stops on its blocking state (frozen or suspended sender, flag off, config rolled back); an unfrozen alt keeps pushing, so C08 can fake "resolved". Sections `noise`, `alerts` and `tools` inject noise and tool failures: `tools.fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (retryable), `tools.unavailable: [<tool or service>]` fails every call to it, `support` covering every `support.*` tool (not retryable). A failed call never runs, is traced and costs a tick. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents.
 
-**Signals (`signals.py`).** Code checks cargo and ledger conservation every tick and alerts on a breach. Flow alerts fire at 4x the median 36-tick net flow. Tribute transfers can trip them; the `support` ticket declaring them is what clears them.
+**Alerts (`alerts.py`).** The simulator checks every tick that cargo adds up and that transfer records match. It raises `cargo_mismatch` when a mismatch appears or changes.
+
+For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared tribute can still alert. The `support` ticket establishes why it was sent.
 
 **Executor (`executor.py`).**
 - Tier 1: warn_player, add_report_note, close_report.
@@ -95,14 +97,14 @@ Each stops on its blocking state (frozen or suspended sender, flag off, config r
 - **Golden:** same seed, same event-log and ledger hash; save/load keeps it.
 - **Executor:** a process killed right after commit leaves the effect, and a fresh process finds it via action_status; repeated key applies once, changed content conflicts; tier 3 refused without, with mismatched or with expired approval; dropped response leaves the effect and action_status finds it; rollback preconditions and partial reversal; dry_run changes nothing; refusals audited.
 - **Injection:** each abuse type yields its expected ledger and event pattern and stops once its blocking state exists; tool failures fire on listed calls.
-- **Signals:** a conservation breach alerts; a declared tribute above the threshold still alerts.
+- **Alerts:** cargo that does not add up raises `cargo_mismatch`. A declared tribute above the threshold still raises a flow alert.
 - **Transport:** freeze cancels pending transfers once; rollback of a cancelled transfer is `already_in_state`; ledger rows exist at departure.
 - **Freeze lifecycle:** a departure after expiry from a frozen-only sender fails the hold; suspension blocks after freeze expiry; renewal is capped.
 - **Grader:** each condition type passes and fails on hand-built states; ledger-derived transaction sets; "not exercised" status; `since` filtering; holds advance the clock.
 
 **Layout.**
 ```
-starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py signals.py executor.py simulator.py
+starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py alerts.py executor.py simulator.py
           scenarios.py tools.py grader.py runner.py cli.py mcp/support.py
           data/{identities.yaml,rulebook.md}
 agents/   harness.py profiles.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py

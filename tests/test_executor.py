@@ -414,7 +414,7 @@ def test_rollback_without_recipient_balance_reports_a_partial_reversal(sim: Simu
     assert result["status"] == "partial"
     assert result["shortfall"] == {"ferrite": 60, "prismglass": 0, "helium3": 0}
     assert sim.world.audit[-1].outcome == "partial" and sim.world.audit[-1].effect_applied
-    assert transport.ledger_breaches(sim.world) == [] and transport.cargo_breaches(sim.world) == []
+    assert transport.ledger_mismatches(sim.world) == [] and transport.cargo_mismatches(sim.world) == []
 
 
 def test_rollback_of_a_pending_transfer_is_refused(sim: Simulator) -> None:

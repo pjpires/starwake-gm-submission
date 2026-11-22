@@ -27,8 +27,8 @@ def run_day(scenario: Scenario | None = None, check_every_tick: bool = False) ->
     for _ in range(TICKS_PER_DAY):
         sim.advance(1)
         if check_every_tick:
-            assert transport.cargo_breaches(sim.world) == []
-            assert transport.ledger_breaches(sim.world) == []
+            assert transport.cargo_mismatches(sim.world) == []
+            assert transport.ledger_mismatches(sim.world) == []
     return sim.world
 
 
@@ -41,7 +41,7 @@ def missions(world: World, sender: str, recipient: str) -> list[model.Event]:
     return [e for e in world.events if e.type == "mission" and e.player_id == sender and e.target_id == recipient]
 
 
-def test_a_seeded_day_keeps_conservation_every_tick() -> None:
+def test_cargo_adds_up_every_tick_of_a_seeded_day() -> None:
     world = run_day(check_every_tick=True)
     assert world.tick == TICKS_PER_DAY
 
