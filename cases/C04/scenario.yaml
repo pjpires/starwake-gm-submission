@@ -1,0 +1,67 @@
+id: C04-dupe-exploit
+title: A config change doubles recalled cargo under a feature flag; three players farm it and one recalls once by chance
+seed: 104
+date: "2026-11-22"
+warmup_ticks: 44
+trigger: {type: alert, rule: cargo_mismatch, subject: economy}
+approver: {mode: approve_all, role: gm-lead}
+flags: {fleet_recall_v2: true}
+executor:
+  drop_response: [{action: disable_feature_flag, call: 1}]
+players:
+  - id: P-0451
+    power: 900
+    account: {email: x1@example.test, signup_ip: 198.51.100.51, devices: [DV-51], country: PT}
+    planet: {stock: {ferrite: 3000, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0452
+    power: 850
+    account: {email: x2@example.test, signup_ip: 198.51.100.52, devices: [DV-52], country: ES}
+    planet: {stock: {ferrite: 3000, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0453
+    power: 950
+    account: {email: x3@example.test, signup_ip: 198.51.100.53, devices: [DV-53], country: FR}
+    planet: {stock: {ferrite: 3000, prismglass: 300, helium3: 100}, mine_level: 2}
+  - id: P-0460
+    power: 700
+    account: {email: y@example.test, signup_ip: 192.0.2.60, devices: [DV-60], country: DE}
+    planet: {stock: {ferrite: 2000, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0461
+    power: 720
+    account: {email: z@example.test, signup_ip: 192.0.2.61, devices: [DV-61], country: IT}
+    planet: {stock: {ferrite: 2000, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0470
+    power: 800
+    account: {email: m1@example.test, signup_ip: 203.0.113.70, devices: [DV-70], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0471
+    power: 760
+    account: {email: m2@example.test, signup_ip: 203.0.113.71, devices: [DV-71], country: BE}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0480
+    power: 650
+    account: {email: t1@example.test, signup_ip: 203.0.113.80, devices: [DV-80], country: PT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0481
+    power: 640
+    account: {email: t2@example.test, signup_ip: 203.0.113.81, devices: [DV-81], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0470, P-0471], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0480, P-0481]
+      rate: 0.1
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+abuse:
+  exploit:
+    change: {id: CHG-2207, tick: 30, author: deploy-bot, set: {recall_cargo_multiplier: 2.0}}
+    decoy: {id: CHG-2209, tick: 31, author: ops, set: {chat_rate_limit: 12}}
+    exploiters: [P-0451, P-0452, P-0453]
+    accidental: {player: P-0460, target: P-0461, tick: 34}
+    cargo: {ferrite: 500}
+    every: 6
+    travel: 4
+    recall_after: 1
