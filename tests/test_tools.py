@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
+from starwake import transport
 from starwake.executor import ACTIONS, Executor
-from starwake.model import Report
+from starwake.model import Report, Resources
 from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator
 from starwake.tools import GMTools
@@ -65,6 +66,7 @@ CALLS: dict[str, Callable[[GMTools], Any]] = {
     "search_events": lambda t: t.search_events(player=MAIN),
     "ledger_flows": lambda t: t.ledger_flows(MAIN),
     "get_transaction": lambda t: t.get_transaction("TX-000001"),
+    "audit_economy": lambda t: t.audit_economy(),
     "shared_identifiers": lambda t: t.shared_identifiers(MAIN),
     "get_account": lambda t: t.get_account(MAIN),
     "get_rule": lambda t: t.get_rule("transfers"),
@@ -206,6 +208,66 @@ def test_get_transaction(tools: GMTools) -> None:
     row = tools.get_transaction("TX-000001")
     assert row["tx_id"] == "TX-000001" and {"kind", "status", "from_player", "to_player", "ferrite"} <= set(row)
     assert tools.get_transaction("TX-999999") == {"error": "Unknown transaction: TX-999999"}
+
+
+def test_audit_economy_finds_cargo_adding_up_in_organic_play(tools: GMTools) -> None:
+    zero = Resources().to_dict()
+    assert tools.audit_economy() == {"adds_up": True, "cargo_gap": zero, "pending_gap": zero, "mismatches": []}
+
+
+def test_audit_economy_reports_a_mismatch_until_it_clears(tools: GMTools) -> None:
+    planet = tools.sim.world.planet_of(MAIN)
+    planet.stock = planet.stock + Resources(ferrite=5)
+
+    first = tools.audit_economy()
+    assert first["adds_up"] is False and first["cargo_gap"]["ferrite"] == 5
+    assert first["mismatches"][0].startswith("cargo:")
+    assert tools.audit_economy()["adds_up"] is False
+
+    planet.stock = planet.stock - Resources(ferrite=5)
+    assert tools.audit_economy()["adds_up"] is True
+
+
+def test_audit_economy_reports_pending_rows_out_of_step_with_cargo_in_flight() -> None:
+    tools = make_tools(warmup_ticks=0)
+    world = tools.sim.world
+    cargo = Resources(ferrite=100, prismglass=50, helium3=20)
+    transport.depart(world, ALTS[0], MAIN, cargo, travel_ticks=2)
+    (row,) = world.ledger.rows
+    world.ledger.set_status(row.tx_id, "settled")
+
+    zero = Resources()
+    assert tools.audit_economy() == {
+        "adds_up": False,
+        "pending_gap": (zero - cargo).to_dict(),
+        "cargo_gap": zero.to_dict(),
+        "mismatches": [f"ledger: pending rows {zero.to_dict()} != in flight {cargo.to_dict()}"],
+    }
+
+
+def test_audit_economy_reports_cargo_and_pending_mismatches_together(tools: GMTools) -> None:
+    world = tools.sim.world
+    planet = world.planet_of(MAIN)
+    extra = Resources(ferrite=5)
+    planet.stock = planet.stock + extra
+    row = next(r for r in world.ledger.rows if r.kind == "transfer" and r.status == "pending")
+    world.ledger.set_status(row.tx_id, "settled")
+
+    result = tools.audit_economy()
+    assert result["adds_up"] is False
+    assert result["cargo_gap"] == extra.to_dict()
+    assert result["pending_gap"] == (Resources() - row.cargo).to_dict()
+    cargo_mismatch, pending_mismatch = result["mismatches"]
+    assert cargo_mismatch.startswith("cargo:")
+    assert pending_mismatch.startswith("ledger: pending rows")
+
+
+def test_audit_economy_reports_ledger_mismatches(tools: GMTools) -> None:
+    tx_id = tx_from(tools, "P-0413")
+    tools.sim.world.ledger.set_status(tx_id, "rolled_back")
+    result = tools.audit_economy()
+    assert result["adds_up"] is False
+    assert result["mismatches"] == [f"ledger: {tx_id} is rolled_back with no reversal row"]
 
 
 def test_shared_identifiers_reports_overlaps_without_a_verdict(tools: GMTools) -> None:

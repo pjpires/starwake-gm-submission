@@ -188,6 +188,24 @@ class GMTools:
     def get_transaction(self, tx_id: str) -> dict[str, Any]:
         return self.sim.call("get_transaction", {"tx_id": tx_id}, lambda: self.world.ledger.get(tx_id).to_dict())
 
+    def audit_economy(self) -> dict[str, Any]:
+        """Whether cargo adds up now, by the same checks that raise `cargo_mismatch`.
+
+        The alert fires only when a mismatch appears or changes. Use audits to confirm a mismatch has cleared
+        or to check whether a gap has stopped changing.
+        """
+
+        def fn() -> dict[str, Any]:
+            mismatches = transport.cargo_mismatches(self.world) + transport.ledger_mismatches(self.world)
+            return {
+                "adds_up": not mismatches,
+                "cargo_gap": transport.cargo_gap(self.world).to_dict(),
+                "pending_gap": transport.pending_gap(self.world).to_dict(),
+                "mismatches": mismatches,
+            }
+
+        return self.sim.call("audit_economy", {}, fn)
+
     # Players -----------------------------------------------------------------------------------------
 
     def _identifiers(self) -> dict[str, dict[str, set[str]]]:
