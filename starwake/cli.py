@@ -1,17 +1,23 @@
-"""The `gm` command line: `gm run <case> --agent v1|scripted` runs one case, prints the verdict and writes a run file.
+"""The `gm` command line: `gm run <case> --agent v1|scripted [--repeat N]` runs a case N times and grades each run.
 
-`--agent scripted` runs `correct` from `agents/scripted/<case>.py`. A model agent reads `OPENAI_API_KEY` and
-`OPENAI_MODEL` from the environment; `.env` in the current directory fills in whichever is not set.
+Each run writes its own run file and prints one line; a total line follows. Runs of one invocation share a batch id,
+and each file records what the run started from (code revision, lock, model, case files, seed, start state, limits)
+so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`. A model agent reads
+`OPENAI_API_KEY` and `OPENAI_MODEL` from the environment; `.env` in the current directory fills in whichever is not
+set.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import importlib
 import json
 import os
 import sys
+import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,12 +28,15 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from agents import harness
 from agents.versions import VERSIONS
-from starwake import runner
+from starwake import provenance, runner
 
 DEFAULT_MODEL = "gpt-5.6-luna"
 MODEL_SETTINGS: dict[str, ModelSettings] = {"gpt-5.6-luna": OpenAIChatModelSettings(openai_reasoning_effort="none")}
 RUNS_DIR = runner.REPO_ROOT / "runs"
+# List prices in USD per million tokens: uncached input, cached input, output.
+PRICES_PER_MTOK = {"gpt-5.6-luna": (0.20, 0.02, 1.20)}
 
 
 def main(
@@ -36,24 +45,36 @@ def main(
     runs_dir: Path = RUNS_DIR,
     env_file: Path | None = None,
     model: Model | None = None,
+    cases_root: Path = runner.REPO_ROOT,
 ) -> int:
-    """Exit 0 on PASS, 1 on FAIL, 2 when the run cannot start. `model` replaces the OpenAI model (tests)."""
+    """Exit 0 when every run passes, 1 when any fails, 2 when nothing can start.
+
+    `model` replaces the OpenAI model and `cases_root` the directory holding `cases/` and `checks/` (tests).
+    """
     parser = argparse.ArgumentParser(prog="gm")
     commands = parser.add_subparsers(dest="command", required=True)
     run_command = commands.add_parser("run", help="Run one case and grade it.")
     run_command.add_argument("case", help="Case id, e.g. C01.")
     run_command.add_argument("--agent", required=True, choices=["scripted", *VERSIONS])
+    run_command.add_argument("--repeat", type=at_least_one, default=1, help="Number of runs, one run file each.")
+    run_command.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Run a model on uncommitted changes or outside git; not for baseline runs.",
+    )
     args = parser.parse_args(argv)
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
     settings: ModelSettings | None = None
+    make_agent: Callable[[], runner.Agent]
     if args.agent == "scripted":
         try:
-            agent = importlib.import_module(f"agents.scripted.{args.case.lower()}").correct
+            scripted = importlib.import_module(f"agents.scripted.{args.case.lower()}").correct
         except ModuleNotFoundError:
             print(f"No scripted agent for {args.case}: agents/scripted/{args.case.lower()}.py", file=sys.stderr)
             return 2
-        graded_as = "v1"
+        make_agent, graded_as = (lambda: scripted), "v1"
+        limits = {"tool_calls": runner.TOOL_CALL_BUDGET, "model_requests": runner.MODEL_REQUEST_BUDGET, "retries": None}
     else:
         if model is None:
             try:
@@ -61,14 +82,56 @@ def main(
             except MissingKey as missing:
                 print(missing, file=sys.stderr)
                 return 2
-        agent = VERSIONS[args.agent](model, settings)
-        graded_as = args.agent
+        make_agent, graded_as = functools.partial(VERSIONS[args.agent], model, settings), args.agent
+        limits = {
+            "tool_calls": harness.TOOL_CALL_LIMIT,
+            "model_requests": harness.REQUEST_LIMIT,
+            "retries": harness.RETRIES,
+        }
 
-    result = runner.run(runner.load_case(args.case), agent, agent_version=graded_as)
-    record = run_record(args.case, args.agent, result, model, settings)
-    path = write_run_file(runs_dir, record)
-    print_summary(record, path)
-    return 0 if result.grade.passed else 1
+    case = runner.load_case(args.case, cases_root)
+    inputs = run_inputs(case, cases_root, limits)
+    revision = inputs["code_revision"]
+    if args.agent != "scripted" and not args.allow_dirty and (revision is None or revision["dirty"]):
+        state = "is not a git checkout" if revision is None else "has uncommitted changes"
+        print(
+            f"The working tree {state}, so the run file could not say which code ran. Commit first, or pass "
+            "--allow-dirty for a run that is not a baseline. Nothing was run.",
+            file=sys.stderr,
+        )
+        return 2
+    batch_id = uuid.uuid4().hex
+    records = []
+    for index in range(1, args.repeat + 1):
+        result = runner.run(case, make_agent(), agent_version=graded_as)
+        batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": args.repeat}
+        record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
+        path = write_run_file(runs_dir, record)
+        print_summary(record, path)
+        records.append(record)
+    print_total(records)
+    return 0 if all(record["verdict"] == "PASS" for record in records) else 1
+
+
+def at_least_one(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def run_inputs(case: runner.Case, cases_root: Path, limits: dict[str, Any]) -> dict[str, Any]:
+    """What every run of an invocation starts from; worked out once, before the first run."""
+    if case.scenario.path is None:
+        raise ValueError(f"Case {case.case_id} has no scenario file to hash")
+    return {
+        "code_revision": provenance.code_revision(runner.REPO_ROOT),
+        "lock_hash": provenance.file_hash(runner.REPO_ROOT / "uv.lock"),
+        "scenario_hash": provenance.file_hash(case.scenario.path),
+        "checks_hash": provenance.file_hash(cases_root / "checks" / f"{case.case_id}.yaml"),
+        **provenance.start_state(case.scenario),
+        "limits": limits,
+    }
 
 
 class MissingKey(Exception):
@@ -92,8 +155,15 @@ def openai_model(env_file: Path) -> tuple[Model, ModelSettings | None]:
 
 
 def run_record(
-    case: str, agent: str, result: runner.RunResult, model: Model | None, settings: ModelSettings | None
+    case: str,
+    agent: str,
+    result: runner.RunResult,
+    model: Model | None,
+    settings: ModelSettings | None,
+    *,
+    inputs: dict[str, Any],
 ) -> dict[str, Any]:
+    """The run file's content; `inputs` adds the batch and what the run started from (see `run_inputs`)."""
     report = result.report
     if hasattr(report, "model_dump"):
         report = report.model_dump(mode="json")
@@ -103,10 +173,12 @@ def run_record(
         "graded_as": result.grade.agent_version,
         "model": model.model_name if model is not None else None,
         "model_settings": dict(settings) if settings else None,
+        **inputs,
         "verdict": "PASS" if result.grade.passed else "FAIL",
         "checks": [dataclasses.asdict(check) for check in result.grade.checks],
         "run_end_tick": result.grade.run_end_tick,
         "hold_end_tick": result.grade.hold_end_tick,
+        "elapsed_ticks": result.grade.run_end_tick - inputs["start_tick"],
         "report": report,
         "trace": [dataclasses.asdict(call) for call in result.trace],
         "usage": {
@@ -126,26 +198,74 @@ def run_record(
 def write_run_file(runs_dir: Path, record: dict[str, Any]) -> Path:
     runs_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    path = runs_dir / f"{record['case']}-{record['agent_version']}-{stamp}.json"
-    path.write_text(json.dumps(record, indent=2, default=str) + "\n", encoding="utf-8")
+    name = f"{record['case']}-{record['agent_version']}-{stamp}-{record['batch_id']}-{record['run_index']}.json"
+    path = runs_dir / name
+    payload = json.dumps(record, indent=2, default=str) + "\n"
+    with path.open("x", encoding="utf-8") as run_file:
+        run_file.write(payload)
     return path
 
 
 def print_summary(record: dict[str, Any], path: Path) -> None:
-    model = f" ({record['model']})" if record["model"] else ""
-    print(f"{record['case']} {record['agent_version']}{model}: {record['verdict']}")
-    for check in record["checks"]:
-        detail = "" if check["passed"] else f"  ({check['detail']})"
-        print(f"  {'PASS' if check['passed'] else 'FAIL'}  {check['name']}{detail}")
-    usage = record["usage"]
-    print(
-        f"tool calls {usage['tool_calls_budgeted']} budgeted, {usage['tool_calls_run']} run | "
-        f"model requests {usage['model_requests']} | "
-        f"input tokens {usage['input_tokens']} (cached {usage['cached_input_tokens']}) | "
-        f"output tokens {usage['output_tokens']}"
-    )
+    """One line per run: verdict, usage and cost, then what went wrong, if anything, and the run file."""
+    cost = estimated_cost(record["model"], record["usage"])
+    parts = [
+        f"{label(record)} {record['run_index']}/{record['runs_in_batch']}: {record['verdict']}",
+        usage_text([record["usage"]]),
+        "cost unknown" if cost is None else f"cost ${cost:.4f}",
+    ]
     if record["escalation_reason"]:
-        print(f"escalated by code: {record['escalation_reason']}")
+        parts.append(f"escalated by code: {record['escalation_reason']}")
+    failed = [check["name"] for check in record["checks"] if not check["passed"]]
+    if failed:
+        parts.append(f"failed: {'; '.join(failed)}")
     if record["error"]:
-        print(f"error: {record['error']}")
-    print(f"run file: {path}")
+        parts.append(f"error: {' '.join(str(record['error']).split())}")
+    print(" | ".join([*parts, str(path)]))
+
+
+def print_total(records: list[dict[str, Any]]) -> None:
+    passed = sum(record["verdict"] == "PASS" for record in records)
+    costs = [estimated_cost(record["model"], record["usage"]) for record in records]
+    unpriced = sorted({str(record["model"]) for record, cost in zip(records, costs, strict=True) if cost is None})
+    if unpriced:
+        cost_text = f"estimated cost unknown: no list price for {', '.join(unpriced)}"
+    else:
+        cost_text = f"estimated cost ${sum(cost for cost in costs if cost is not None):.4f} at list prices"
+    parts = [
+        f"total {label(records[0])}: {passed}/{len(records)} PASS",
+        usage_text([record["usage"] for record in records]),
+        cost_text,
+        f"batch {records[0]['batch_id']}",
+    ]
+    print(" | ".join(parts))
+
+
+def label(record: dict[str, Any]) -> str:
+    model = f" ({record['model']})" if record["model"] else ""
+    return f"{record['case']} {record['agent_version']}{model}"
+
+
+def usage_text(usages: list[dict[str, Any]]) -> str:
+    def total(key: str) -> int:
+        return sum(usage[key] for usage in usages)
+
+    return (
+        f"tool calls {total('tool_calls_budgeted')} budgeted, {total('tool_calls_run')} run | "
+        f"model requests {total('model_requests')} | "
+        f"input tokens {total('input_tokens')} (cached {total('cached_input_tokens')}) | "
+        f"output tokens {total('output_tokens')}"
+    )
+
+
+def estimated_cost(model: str | None, usage: dict[str, Any]) -> float | None:
+    """USD at list prices; None for a model with tokens but no price. Estimated, not billed."""
+    tokens = usage["input_tokens"] + usage["output_tokens"]
+    if not tokens:
+        return 0.0
+    if model not in PRICES_PER_MTOK:
+        return None
+    uncached, cached, output = PRICES_PER_MTOK[model]
+    cached_tokens = usage["cached_input_tokens"]
+    uncached_tokens = usage["input_tokens"] - cached_tokens
+    return (uncached_tokens * uncached + cached_tokens * cached + usage["output_tokens"] * output) / 1_000_000

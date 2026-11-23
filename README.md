@@ -37,12 +37,16 @@ The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3
 
 ## Run a case
 
-A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run. It prints each check and the usage, and writes the run to `runs/<case>-<agent>-<UTC time>.json`.
+A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run. `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line: verdict, usage, estimated cost and failed checks. A total line follows with the PASS count, calls, tokens and the cost estimated from list prices, not the bill.
 
 ```sh
-uv run gm run C01 --agent scripted   # no model: passes in 20 of the 40 tool calls
-uv run gm run C01 --agent v1         # the v1 harness on OPENAI_MODEL
+uv run gm run C01 --agent scripted              # no model: passes in 20 of the 40 tool calls
+uv run gm run C01 --agent v1 --repeat 3         # the v1 harness on OPENAI_MODEL, three runs
 ```
+
+Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the model and its settings, the scenario and check file hashes, the seed, a hash of the world at the start, and the run limits. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
+
+A model run refuses to start outside git or on a tree with uncommitted changes, untracked files included, since its run file could not say which code ran. `--allow-dirty` runs it anyway, for a run that is not a baseline; the run file then records the tree as dirty, or no code revision outside git.
 
 For `--agent v1`, set `OPENAI_API_KEY` in the environment, or copy `.env.example` to `.env` in the current directory and set it there. `OPENAI_MODEL` defaults to `gpt-5.6-luna`. Values set in the environment win over `.env`, and `gm` reads nothing else from `.env`.
 

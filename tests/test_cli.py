@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import os
+import shutil
 import socket
+import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from starwake import cli
+from starwake import cli, provenance, runner
 
 RUN_FILE_FIELDS = {
     "case",
@@ -38,22 +44,30 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "connect", no_connection)
 
 
+@pytest.fixture
+def clean_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model runs refuse a working tree with changes; tests that are about something else run as if it were clean."""
+    monkeypatch.setattr(provenance, "code_revision", lambda repo: {"sha": "0" * 40, "dirty": False})
+
+
 def run_file(runs: Path) -> dict[str, Any]:
     files = list(runs.glob("*.json"))
     assert len(files) == 1, files
     return json.loads(files[0].read_text(encoding="utf-8"))
 
 
-def test_gm_run_scripted_prints_each_check_and_usage_and_writes_a_run_file(
+def test_gm_run_scripted_prints_a_run_line_and_a_total_and_writes_a_run_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code = cli.main(["run", "C01", "--agent", "scripted"], runs_dir=tmp_path)
 
-    out = capsys.readouterr().out
+    run_line, total = capsys.readouterr().out.splitlines()
     assert code == 0
-    assert "PASS  report findings cite SUP-1041" in out and "FAIL" not in out
-    assert "tool calls" in out and "model requests 0" in out and "cached" in out
+    assert run_line.startswith("C01 scripted 1/1: PASS | tool calls ") and "FAIL" not in run_line
+    assert "model requests 0" in run_line and "cached" in run_line and "cost $0.0000" in run_line
+    assert total.startswith("total C01 scripted: 1/1 PASS")
     saved = run_file(tmp_path)
+    assert run_line.endswith(f"| {next(tmp_path.glob('*.json'))}")
     assert RUN_FILE_FIELDS <= saved.keys()
     assert (saved["case"], saved["agent_version"], saved["verdict"], saved["model"]) == (
         "C01",
@@ -65,6 +79,7 @@ def test_gm_run_scripted_prints_each_check_and_usage_and_writes_a_run_file(
     assert saved["usage"]["tool_calls_run"] == saved["usage"]["tool_calls_budgeted"] == len(saved["trace"]) > 0
 
 
+@pytest.mark.usefixtures("clean_tree")
 def test_gm_run_v1_records_the_model_and_a_code_escalation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     def gives_up_on_the_report(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         bad = {"status": "resolved", "findings": [{"claim": "x", "evidence_refs": ["EV-999999"]}]}
@@ -73,8 +88,11 @@ def test_gm_run_v1_records_the_model_and_a_code_escalation(tmp_path: Path, capsy
     code = cli.main(["run", "C01", "--agent", "v1"], runs_dir=tmp_path, model=FunctionModel(gives_up_on_the_report))
 
     assert code == 1
-    assert "FAIL" in capsys.readouterr().out
+    run_line = capsys.readouterr().out.splitlines()[0]
     saved = run_file(tmp_path)
+    failed = "; ".join(check["name"] for check in saved["checks"] if not check["passed"])
+    assert ": FAIL |" in run_line and "| escalated by code: output_repairs_exhausted |" in run_line
+    assert f"| failed: {failed} |" in run_line
     assert (saved["agent_version"], saved["verdict"]) == ("v1", "FAIL")
     assert saved["model"] == "function:gives_up_on_the_report:"
     assert saved["escalation_reason"] == "output_repairs_exhausted"
@@ -113,7 +131,7 @@ def test_the_key_comes_from_the_dotenv_when_the_environment_lacks_it(
 
 def test_the_environment_wins_over_the_dotenv_for_the_model(tmp_path: Path, clean_env: pytest.MonkeyPatch) -> None:
     env = tmp_path / ".env"
-    env.write_text("OPENAI_API_KEY=sk-dummy-file\nOPENAI_MODEL=gpt-4.1-mini\n", encoding="utf-8")
+    env.write_text("OPENAI_API_KEY=sk-dummy-file\nOPENAI_MODEL=model-from-dotenv\n", encoding="utf-8")
     clean_env.setenv("OPENAI_MODEL", "gpt-5.6-luna")
 
     model, settings = cli.openai_model(env)
@@ -150,6 +168,7 @@ def test_gm_run_v1_without_a_key_anywhere_exits_2_before_any_model_call(
     assert not runs.exists()
 
 
+@pytest.mark.usefixtures("clean_tree")
 def test_gm_run_v1_saves_the_models_text_tool_calls_and_retry_reasons(tmp_path: Path) -> None:
     responses = iter(
         [
@@ -184,6 +203,7 @@ def test_a_scripted_run_file_has_no_model_messages(tmp_path: Path) -> None:
     assert run_file(tmp_path)["messages"] == []
 
 
+@pytest.mark.usefixtures("clean_tree")
 def test_the_run_file_counts_budgeted_tool_calls_apart_from_those_that_reached_the_simulator(tmp_path: Path) -> None:
     invented = {"action": "freeze_trading", "target": "P-0412", "reason": "x", "evidence_refs": ["AL-999999"]}
     responses = iter([[ToolCallPart("list_alerts", {"subject": "P-0412"})]])
@@ -196,3 +216,222 @@ def test_the_run_file_counts_budgeted_tool_calls_apart_from_those_that_reached_t
     saved = run_file(tmp_path)
     assert saved["escalation_reason"] == "tool_retries_exhausted"
     assert (saved["usage"]["tool_calls_budgeted"], saved["usage"]["tool_calls_run"]) == (4, 1)
+
+
+def run_files(runs: Path) -> list[dict[str, Any]]:
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in runs.glob("*.json")]
+    return sorted(records, key=lambda record: record["run_index"])
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_gm_run_repeat_writes_one_run_file_per_run_under_one_batch_id_and_prints_a_total(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Mock()
+    clock.now.return_value = datetime(2026, 11, 23, tzinfo=UTC)
+    monkeypatch.setattr(cli, "datetime", clock)
+    code = cli.main(["run", "C01", "--agent", "scripted", "--repeat", "2"], runs_dir=tmp_path)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    first, second = run_files(tmp_path)
+    assert first["batch_id"] == second["batch_id"] and first["batch_id"]
+    assert [first["run_index"], second["run_index"], first["runs_in_batch"]] == [1, 2, 2]
+    assert [line.split(":")[0] for line in lines] == ["C01 scripted 1/2", "C01 scripted 2/2", "total C01 scripted"]
+    calls = first["usage"]["tool_calls_run"] + second["usage"]["tool_calls_run"]
+    assert lines[2].startswith(f"total C01 scripted: 2/2 PASS | tool calls {calls} budgeted, {calls} run |")
+    assert "list prices" in lines[2] and first["batch_id"] in lines[2]
+
+
+def test_writing_the_same_run_twice_preserves_the_first_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Mock()
+    clock.now.return_value = datetime(2026, 11, 23, tzinfo=UTC)
+    monkeypatch.setattr(cli, "datetime", clock)
+    record = {"case": "C01", "agent_version": "v1", "batch_id": "batch", "run_index": 1, "verdict": "PASS"}
+    path = cli.write_run_file(tmp_path, record)
+
+    with pytest.raises(FileExistsError):
+        cli.write_run_file(tmp_path, {**record, "verdict": "FAIL"})
+
+    assert json.loads(path.read_text(encoding="utf-8")) == record
+
+
+def test_gm_run_repeat_below_one_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "C01", "--agent", "scripted", "--repeat", "0"], runs_dir=tmp_path)
+
+    assert refused.value.code == 2
+    assert "--repeat: must be at least 1" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_identical_runs_record_the_same_revision_lock_case_files_seed_start_state_and_limits(tmp_path: Path) -> None:
+    cli.main(["run", "C01", "--agent", "scripted", "--repeat", "2"], runs_dir=tmp_path)
+
+    first, second = run_files(tmp_path)
+    provenance = ("code_revision", "lock_hash", "scenario_hash", "checks_hash", "seed", "initial_state_hash", "limits")
+    assert {key: first[key] for key in provenance} == {key: second[key] for key in provenance}
+    root = cli.runner.REPO_ROOT
+    assert first["lock_hash"] == sha256(root / "uv.lock")
+    assert first["scenario_hash"] == sha256(root / "cases" / "C01" / "scenario.yaml")
+    assert first["checks_hash"] == sha256(root / "checks" / "C01.yaml")
+    assert first["seed"] == 101 and len(first["initial_state_hash"]) == 64
+    assert set(first["code_revision"]) == {"sha", "dirty"}
+    assert first["limits"] == {"tool_calls": 40, "model_requests": 30, "retries": None}
+    assert first["elapsed_ticks"] == first["run_end_tick"] - first["start_tick"] > 0
+
+
+def test_a_changed_scenario_file_changes_its_hash_and_the_start_state_hash(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "cases").mkdir(parents=True)
+    shutil.copytree(cli.runner.REPO_ROOT / "cases" / "C01", root / "cases" / "C01")
+    shutil.copytree(cli.runner.REPO_ROOT / "checks", root / "checks")
+    scenario = root / "cases" / "C01" / "scenario.yaml"
+    scenario.write_text(scenario.read_text(encoding="utf-8").replace("seed: 101", "seed: 102"), encoding="utf-8")
+
+    cli.main(["run", "C01", "--agent", "scripted"], runs_dir=tmp_path / "original")
+    cli.main(["run", "C01", "--agent", "scripted"], runs_dir=tmp_path / "changed", cases_root=root)
+
+    original, changed = run_file(tmp_path / "original"), run_file(tmp_path / "changed")
+    assert changed["scenario_hash"] == sha256(scenario) != original["scenario_hash"]
+    assert changed["initial_state_hash"] != original["initial_state_hash"]
+    assert (changed["seed"], changed["checks_hash"]) == (102, original["checks_hash"])
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def test_the_code_revision_is_the_commit_and_whether_the_tree_has_changes(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "code.py").write_text("x = 1\n", encoding="utf-8")
+    git(tmp_path, "add", "code.py")
+    git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init")
+    head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+
+    git(tmp_path, "config", "status.showUntrackedFiles", "no")
+
+    clean = provenance.code_revision(tmp_path)
+    (tmp_path / "new.py").write_text("y = 1\n", encoding="utf-8")
+    untracked = provenance.code_revision(tmp_path)
+    (tmp_path / "new.py").unlink()
+    (tmp_path / "code.py").write_text("x = 2\n", encoding="utf-8")
+
+    assert clean == {"sha": head.strip(), "dirty": False}
+    assert untracked == {"sha": head.strip(), "dirty": True}
+    assert provenance.code_revision(tmp_path) == {"sha": head.strip(), "dirty": True}
+
+
+def test_an_export_inside_a_git_checkout_has_no_code_revision(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("exported/\n", encoding="utf-8")
+    git(tmp_path, "add", ".gitignore")
+    git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init")
+    exported = tmp_path / "exported"
+    exported.mkdir()
+    (exported / "code.py").write_text("x = 1\n", encoding="utf-8")
+
+    assert provenance.code_revision(exported) is None
+
+
+def test_gm_run_hashes_yaml_dates_and_timestamps(tmp_path: Path) -> None:
+    root = tmp_path / "case-root"
+    scenario_dir = root / "cases" / "C01"
+    scenario_dir.mkdir(parents=True)
+    (root / "checks").mkdir()
+    source = runner.REPO_ROOT / "cases" / "C01" / "scenario.yaml"
+    (scenario_dir / "scenario.yaml").write_text(
+        source.read_text(encoding="utf-8") + "\nconfig: {upgrade_date: 2026-11-23, cutoff: 2026-11-24T10:00:00Z}\n",
+        encoding="utf-8",
+    )
+    shutil.copyfile(runner.REPO_ROOT / "checks" / "C01.yaml", root / "checks" / "C01.yaml")
+    runs = tmp_path / "runs"
+
+    assert cli.main(["run", "C01", "--agent", "scripted"], runs_dir=runs, cases_root=root) == 0
+    assert len(run_file(runs)["initial_state_hash"]) == 64
+
+
+def reports_no_action(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"status": "no_action"})])
+
+
+@pytest.mark.usefixtures("clean_tree")
+def test_the_total_estimates_cost_from_list_prices_for_a_priced_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = FunctionModel(reports_no_action, model_name="gpt-5.6-luna")
+
+    cli.main(["run", "C01", "--agent", "v1", "--repeat", "2"], runs_dir=tmp_path, model=model)
+
+    total = capsys.readouterr().out.splitlines()[-1]
+    usages = [record["usage"] for record in run_files(tmp_path)]
+    inputs = sum(usage["input_tokens"] for usage in usages)
+    outputs = sum(usage["output_tokens"] for usage in usages)
+    assert f"input tokens {inputs} (cached 0) | output tokens {outputs}" in total
+    assert f"estimated cost ${(inputs * 0.20 + outputs * 1.20) / 1e6:.4f} at list prices" in total
+    big = {"input_tokens": 1_000_000, "cached_input_tokens": 500_000, "output_tokens": 100_000}
+    assert cli.estimated_cost("gpt-5.6-luna", big) == pytest.approx(0.5 * 0.20 + 0.5 * 0.02 + 0.1 * 1.20)
+
+
+@pytest.mark.usefixtures("clean_tree")
+def test_the_total_gives_no_cost_for_a_model_without_a_price(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = FunctionModel(reports_no_action)
+
+    cli.main(["run", "C01", "--agent", "v1", "--repeat", "2"], runs_dir=tmp_path, model=model)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "cost unknown" in lines[0]
+    assert "estimated cost unknown: no list price for function:reports_no_action:" in lines[-1]
+
+
+def test_the_start_state_hash_is_the_world_the_agent_starts_in() -> None:
+    case = runner.load_case("C01")
+    seen = {}
+
+    async def agent(ctx: Any) -> None:
+        seen["hash"] = provenance.world_hash(ctx.tools.world)
+
+    runner.run(case, agent, agent_version="v1")
+
+    assert seen["hash"] == provenance.start_state(case.scenario)["initial_state_hash"]
+
+
+@pytest.mark.parametrize("revision", [{"sha": "0" * 40, "dirty": True}, None], ids=["dirty", "outside git"])
+def test_a_model_run_on_a_tree_with_changes_is_refused_unless_allowed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, revision: dict | None
+) -> None:
+    monkeypatch.setattr(provenance, "code_revision", lambda repo: revision)
+    calls: list[str] = []
+
+    def counts_calls(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append("request")
+        return reports_no_action(messages, info)
+
+    model = FunctionModel(counts_calls)
+
+    refused = cli.main(["run", "C01", "--agent", "v1"], runs_dir=tmp_path / "refused", model=model)
+    calls_when_refused = len(calls)
+    allowed = cli.main(["run", "C01", "--agent", "v1", "--allow-dirty"], runs_dir=tmp_path / "allowed", model=model)
+    scripted = cli.main(["run", "C01", "--agent", "scripted"], runs_dir=tmp_path / "scripted")
+
+    assert refused == 2 and "--allow-dirty" in capsys.readouterr().err
+    assert calls_when_refused == 0 and not (tmp_path / "refused").exists()
+    assert allowed == 1 and run_file(tmp_path / "allowed")["code_revision"] == revision
+    assert scripted == 0
+
+
+def test_a_case_without_a_scenario_file_is_named_in_the_error() -> None:
+    case = runner.load_case("C01")
+    case = dataclasses.replace(case, scenario=dataclasses.replace(case.scenario, path=None))
+
+    with pytest.raises(ValueError, match="C01"):
+        cli.run_inputs(case, runner.REPO_ROOT, {})
+
+
+def test_only_the_default_model_has_a_list_price() -> None:
+    assert cli.PRICES_PER_MTOK.keys() == {cli.DEFAULT_MODEL}
