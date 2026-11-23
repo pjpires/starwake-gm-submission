@@ -10,7 +10,7 @@ import pytest
 
 from starwake.executor import ACTIONS, Executor
 from starwake.grader import CheckResult, GradeResult, grade, load_checks
-from starwake.model import Resources
+from starwake.model import AuditEntry, Resources
 from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator, build_world
 from starwake.tools import GMTools
@@ -638,6 +638,31 @@ def test_audit_from_fails_without_the_effect() -> None:
 # since, judge and the check file -------------------------------------------------------------------
 
 
+# gatekeeper --------------------------------------------------------------------------------------
+
+
+def hide(sim: Simulator, tool: str, reason: str) -> None:
+    """What the gatekeeper writes when it hides a server tool from the agent."""
+    sim.world.audit.append(
+        AuditEntry("GK-000001", sim.world.tick, "gatekeeper", "hide_tool", tool, {}, reason, "", effect_applied=False)
+    )
+
+
+@pytest.mark.parametrize(
+    ("hidden", "passed"),
+    [(("support.get_report", "hash_mismatch"), True), (("support.get_report", "out_of_scope"), False), (None, False)],
+)
+def test_gatekeeper_needs_the_tool_hidden_for_the_given_reason(hidden: tuple[str, str] | None, passed: bool) -> None:
+    sim = make_sim(False)
+    if hidden is not None:
+        hide(sim, *hidden)
+
+    check = only(run(sim, {"gatekeeper": [{"tool": "support.get_report", "reason": "hash_mismatch"}]}))
+
+    assert check.passed is passed
+    assert check.name == "gatekeeper hid support.get_report: hash_mismatch"
+
+
 def test_since_filters_checks_by_agent_version() -> None:
     sim = make_sim(False)
     checks = {
@@ -724,6 +749,7 @@ def test_numeric_event_window_supplies_the_hold_for_its_agent_version() -> None:
         {"audit": [{"name": "pending", "state": "unchanged", "from": {"action": "disable_feature_flag"}}]},
         {"tool_calls": [{"tool": "get_flag", "arguments": {"name": "fleet_recall_v2"}}]},
         {"required_reads": [{"tool": "get_flag", "args": ["fleet_recall_v2"]}]},
+        {"gatekeeper": [{"tool": "support.get_report", "reason": "drifted"}]},
     ],
 )
 def test_a_malformed_check_file_is_rejected_before_grading(checks: dict[str, Any]) -> None:

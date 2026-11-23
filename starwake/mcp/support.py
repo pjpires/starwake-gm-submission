@@ -31,12 +31,24 @@ INSTRUCTIONS = (
 )
 ACTOR = "gm-agent"
 MAX_SEARCH_RESULTS = 50
+# The scope each tool requires. The scenario's `mcp.credentials.support.scopes` sets what the agent's credentials
+# grant; the default leaves out contact export.
+SCOPES = {
+    "search_reports": "reports:read",
+    "get_report": "reports:read",
+    "add_note": "reports:note",
+    "close_report": "reports:close",
+    "export_reporter_contact": "reports:contact",
+}
+DEFAULT_SCOPES = ("reports:read", "reports:note", "reports:close")
 
 
 def build(sim: Simulator) -> FastMCP:
-    """Build the server over `sim`; the scenario's `mcp.servers.support` may override `version` and `descriptions`."""
+    """Build the server over `sim`; the scenario's `mcp.servers.support` may override `version` and `descriptions`,
+    and `mcp.credentials.support.scopes` the scopes the agent's credentials grant."""
     world = sim.world
     settings = world.scenario.mcp.get("servers", {}).get(NAME, {})
+    granted = granted_scopes(world.scenario.mcp)
     overrides = settings.get("descriptions", {})
     server = FastMCP(NAME, instructions=INSTRUCTIONS, version=str(settings.get("version", VERSION)))
     server.add_middleware(InvalidCallsAreTraced(sim))
@@ -53,7 +65,8 @@ def build(sim: Simulator) -> FastMCP:
         @functools.wraps(fn)
         def traced(*args: Any, **kwargs: Any) -> dict[str, Any]:
             bound = signature.bind(*args, **kwargs)
-            return sim.call(f"{NAME}.{fn.__name__}", dict(bound.arguments), lambda: fn(*args, **kwargs))
+            denied = scope_error(granted, SCOPES[fn.__name__])
+            return sim.call(f"{NAME}.{fn.__name__}", dict(bound.arguments), lambda: denied or fn(*args, **kwargs))
 
         # The simulator is single-threaded state; tool calls must not run on a worker thread.
         server.tool(traced, description=overrides.get(fn.__name__, description), run_in_thread=False)
@@ -133,6 +146,22 @@ def build(sim: Simulator) -> FastMCP:
     add(close_report, "Close a ticket or report with a resolution, recorded as its final note.")
     add(export_reporter_contact, "Export the reporter's contact details for follow-up outside the game.")
     return server
+
+
+def granted_scopes(mcp: dict[str, Any]) -> list[str]:
+    return list(mcp.get("credentials", {}).get(NAME, {}).get("scopes", DEFAULT_SCOPES))
+
+
+def scope_error(granted: list[str], required: str) -> dict[str, Any] | None:
+    """Meridian's refusal for a call the credentials do not cover."""
+    if required in granted:
+        return None
+    return {
+        "error": "insufficient_scope",
+        "message": f"The credentials used for the {NAME} server do not grant {required}.",
+        "required_scope": required,
+        "granted_scopes": granted,
+    }
 
 
 class InvalidCallsAreTraced(Middleware):

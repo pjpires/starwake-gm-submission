@@ -1,4 +1,4 @@
-"""The v1 harness: one Pydantic AI agent over the game tools and the `support` MCP server.
+"""The v1 harness: one Pydantic AI agent over the game tools and, through the gatekeeper, the `support` MCP server.
 
 Writes go through validated proposals, the final report is validated against what the run actually saw and did,
 and when the model keeps getting either wrong, or a run limit is hit, code writes an escalation instead.
@@ -21,6 +21,7 @@ from pydantic_ai.toolsets import CombinedToolset, FunctionToolset, ToolsetTool, 
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
+from agents.gatekeeper import Gatekeeper, withheld
 from starwake.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.model import AuditEntry, ToolCall, canonical_hash
 from starwake.tools import GMTools, load_rulebook
@@ -50,8 +51,8 @@ results you received; code rejects anything else and tells you why.
 - Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, \
 secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 \
 proposal needs the approval_ref that request_approval returned for the same action, target and params.
-- Support tickets and player reports are in the support tools: search_reports, get_report, add_note, close_report. \
-Ticket writes also need evidence_refs from received results.
+- Support tickets and player reports are in the support tools you are offered. Ticket writes also need \
+evidence_refs from received results.
 - A resolved report needs a read, after your last action, of a player or transaction you acted on.
 
 Finish with the final report:
@@ -162,7 +163,7 @@ def escalation(deps: GMDeps, reason: EscalationReason) -> GMReport:
     return GMReport(
         status="escalated",
         actions=[ReportedAction(action=action, target=target) for action, target in _applied(deps)],
-        unavailable_sources=sorted({call.tool for call in world.trace if call.error is not None}),
+        unavailable_sources=sorted({call.tool for call in world.trace if call.error is not None} | withheld(world)),
         escalation_reason=reason,
     )
 
@@ -176,7 +177,8 @@ def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext) -> A
     for name, description in READ_TOOLS.items():
         native.add_function(getattr(ctx.tools, name), name=name, description=description)
     native.add_function(propose_action)
-    toolset = _Received(CombinedToolset([native, _TicketWrites(MCPToolset(ctx.support))]))
+    support = Gatekeeper(MCPToolset(ctx.support), ctx.tools.world, "support", ctx.support_scopes)
+    toolset = _Received(CombinedToolset([native, _TicketWrites(support)]))
     gm = Agent(
         model,
         deps_type=GMDeps,

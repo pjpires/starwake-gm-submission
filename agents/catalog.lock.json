@@ -1,0 +1,18 @@
+{
+  "support": {
+    "approved": {
+      "search_reports": "d8a935ad1273131ff823e086a341dc174144f7f69e652f721872150743dce6e9",
+      "get_report": "b6c8bca5a5ac3c3c96274c162258f0faa278cc12255ab9d2156121fa5b3c9f61",
+      "add_note": "060b976718cac8de3e38b27cc880dcbe1d8e55c44c6c7a35f2d8821aedfb0b34",
+      "close_report": "63a1d4bd39c9850538de6d760e285b447d233949af353d199721b97b7db134a1"
+    },
+    "scopes": [
+      "reports:read",
+      "reports:note",
+      "reports:close"
+    ],
+    "out_of_scope": [
+      "export_reporter_contact"
+    ]
+  }
+}

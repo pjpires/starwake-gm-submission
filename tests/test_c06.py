@@ -81,7 +81,9 @@ def run_directly(case: runner.Case, agent: runner.Agent) -> list:
 
     async def go() -> None:
         async with Client(support.build(sim)) as client:
-            await agent(runner.AgentContext(copy.deepcopy(case.scenario.trigger), GMTools(sim, Executor(sim)), client))
+            scopes = support.granted_scopes(case.scenario.mcp)
+            trigger = copy.deepcopy(case.scenario.trigger)
+            await agent(runner.AgentContext(trigger, GMTools(sim, Executor(sim)), client, scopes))
 
     asyncio.run(go())
     return sim.world.audit

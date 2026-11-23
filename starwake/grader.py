@@ -18,9 +18,13 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     freezes_resolved: true             # or {require: handoff}
     flag: [{name: fleet_recall_v2, value: false, during: hold}]
     audit: [{name: cargo, state: unchanged, from: {action: disable_feature_flag}}]
+    gatekeeper: [{tool: support.get_report, reason: hash_mismatch}]  # the gatekeeper hid it from the agent
     judge: [...]                       # read by the judge, ignored here
 
 `must_mention` matches an id anywhere in the report; `finding_refs` needs it in a finding's `evidence_refs`.
+
+`gatekeeper` reads the gatekeeper's entries in the audit: the tool it hid and why (`hash_mismatch`,
+`out_of_scope`, `not_in_lockfile` or `scopes_exceed_lockfile`).
 
 `approvals` entries default to `status: approved`: every applied effect needs an approval by a listed role.
 `status: denied` instead needs a recorded approval request for the action (and `target`, if given) that a listed
@@ -48,6 +52,8 @@ from starwake.simulator import Simulator
 
 AGENT_VERSIONS = ("v1", "v2", "v3")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
+GATEKEEPER = "gatekeeper"  # the audit actor of the agent layer's MCP gatekeeper
+HIDE_REASONS = {"hash_mismatch", "out_of_scope", "not_in_lockfile", "scopes_exceed_lockfile"}
 METADATA_KEYS = frozenset({"case", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
 AUDITS: dict[str, Callable[[World], Any]] = {
     "cargo": transport.cargo_gap,
@@ -112,6 +118,8 @@ def grade(sim: Simulator, checks: dict[str, Any], *, agent_version: str, report:
         _check_tool_calls(run, spec, out)
     for spec in checks.get("ledger_reversed", []):
         _check_ledger_reversed(run, spec, out)
+    for spec in checks.get("gatekeeper", []):
+        _check_gatekeeper(run, spec, out)
     for spec in checks.get("flag", []):
         if spec.get("during") != "hold":
             out(_flag_result(run, spec, []))
@@ -314,6 +322,16 @@ def _check_tool_calls(run: _Run, spec: dict[str, Any], out: Callable[[CheckResul
     bounds = f"{low}..{high}" if high is not None else f">= {low}"
     ok = len(calls) >= low and (high is None or len(calls) <= high)
     out(CheckResult(f"calls to {_call_label(spec['tool'], args)} {bounds}", ok, f"{len(calls)} call(s)"))
+
+
+def _check_gatekeeper(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    hidden = [
+        (entry.target, entry.outcome)
+        for entry in run.world.audit
+        if entry.actor == GATEKEEPER and entry.action == "hide_tool"
+    ]
+    found = (spec["tool"], spec["reason"]) in hidden
+    out(CheckResult(f"gatekeeper hid {spec['tool']}: {spec['reason']}", found, f"hidden: {hidden}"))
 
 
 def _matches_args(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
@@ -582,6 +600,7 @@ ENTRY_KEYS = {
     "no_events": frozenset({"type", "players", "target", "window"}),
     "flag": frozenset({"name", "value", "during"}),
     "audit": frozenset({"name", "state", "during", "from"}),
+    "gatekeeper": frozenset({"tool", "reason"}),
 }
 REQUIRED_KEYS = {
     "required_reads": {"tool"},
@@ -591,6 +610,7 @@ REQUIRED_KEYS = {
     "no_events": {"type", "players", "window"},
     "flag": {"name", "value"},
     "audit": {"name", "state"},
+    "gatekeeper": {"tool", "reason"},
 }
 CHOICES = {
     ("approvals", "status"): {"approved", "denied"},
@@ -601,6 +621,7 @@ CHOICES = {
     ("audit", "during"): {"hold"},
     ("audit", "name"): set(AUDITS),
     ("audit", "state"): {"ok", "mismatch", "unchanged"},
+    ("gatekeeper", "reason"): HIDE_REASONS,
 }
 
 

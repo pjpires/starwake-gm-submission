@@ -54,6 +54,8 @@ class AgentContext:
     trigger: dict[str, Any]
     tools: GMTools
     support: Client
+    # What the agent's support credentials grant, as a token's scope claim would tell it.
+    support_scopes: list[str]
     usage: Usage = field(default_factory=Usage)
     # A model agent's requests and responses, as JSON, in order.
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -96,7 +98,8 @@ async def run_async(case: Case, agent: Agent, *, agent_version: str) -> RunResul
     usage = Usage()
     error = None
     async with Client(support.build(sim)) as client:
-        ctx = AgentContext(copy.deepcopy(case.scenario.trigger), GMTools(sim, Executor(sim)), client, usage)
+        scopes = support.granted_scopes(case.scenario.mcp)
+        ctx = AgentContext(copy.deepcopy(case.scenario.trigger), GMTools(sim, Executor(sim)), client, scopes, usage)
         try:
             report = await agent(ctx)
         except Exception as exc:

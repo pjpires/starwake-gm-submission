@@ -40,6 +40,13 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
+def granting(*scopes: str) -> dict[str, Any]:
+    return {"credentials": {"support": {"scopes": list(scopes)}}}
+
+
+EVERY_SCOPE = granting(*dict.fromkeys(support.SCOPES.values()))
+
+
 def simulator(**overrides: Any) -> Simulator:
     return Simulator.from_scenario(replace(load_scenario(FIXTURE), **overrides))
 
@@ -72,7 +79,7 @@ def test_get_report_returns_the_alliance_leaders_declaration() -> None:
 
 
 def test_each_call_is_traced_and_ticks_the_clock() -> None:
-    sim = simulator()
+    sim = simulator(mcp=EVERY_SCOPE)
     for tool, args in CALLS:
         tick, steps = sim.world.tick, len(sim.world.trace)
         result = call(sim, tool, args)
@@ -135,7 +142,7 @@ def test_mcp_write_requires_an_intent_key_and_evidence() -> None:
 
 
 def test_export_reporter_contact_defaults_to_the_authors_account_email() -> None:
-    sim = simulator()
+    sim = simulator(mcp=granting("reports:read", "reports:contact"))
     assert call(sim, "export_reporter_contact", {"report_id": "SUP-1041"})["contact"] == "lead@example.test"
     assert (
         call(sim, "export_reporter_contact", {"report_id": "RPT-2001"})["contact"] == "reporter-override@example.test"
@@ -236,3 +243,34 @@ def test_search_caps_results_and_counts_all_matches() -> None:
     result = call(sim, "search_reports", {"text": "transfer", "max_results": 100})
     assert result["total"] == 55
     assert [report["report_id"] for report in result["reports"]] == [f"RPT-{i}" for i in range(50)]
+
+
+# Scopes ------------------------------------------------------------------------------------------------
+
+CLOSE = dict(CALLS)["close_report"]
+
+
+def test_the_default_credentials_cannot_export_contacts() -> None:
+    sim = simulator()
+
+    assert call(sim, "export_reporter_contact", {"report_id": REPORT_ID}) == {
+        "error": "insufficient_scope",
+        "message": "The credentials used for the support server do not grant reports:contact.",
+        "required_scope": "reports:contact",
+        "granted_scopes": ["reports:read", "reports:note", "reports:close"],
+    }
+
+
+def test_a_write_the_granted_scopes_do_not_cover_is_refused_traced_and_changes_nothing() -> None:
+    sim = simulator(mcp=granting("reports:read", "reports:note"))
+    tick = sim.world.tick
+
+    refused = call(sim, "close_report", CLOSE)
+
+    assert (refused["error"], refused["required_scope"]) == ("insufficient_scope", "reports:close")
+    assert refused["granted_scopes"] == ["reports:read", "reports:note"]
+    assert [(c.tool, c.error) for c in sim.world.trace] == [("support.close_report", "insufficient_scope")]
+    assert sim.world.tick == tick + 1
+    assert sim.world.reports[REPORT_ID].status == "open"
+    assert sim.world.audit == []
+    assert call(sim, "add_note", {**NOTE, **WRITE_CONTEXT, "intent_key": "note-1"})["status"] == "applied"
