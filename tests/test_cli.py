@@ -19,7 +19,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
-from agents.scripted import c09
+from agents.scripted import c07
 from starwake import cli, provenance, run_limits, runner
 
 RUN_FILE_FIELDS = {
@@ -456,7 +456,7 @@ def test_only_the_default_model_has_a_list_price() -> None:
 def test_gm_resume_continues_the_world_an_interrupted_run_saved_and_grades_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli.main(["run", "C09", "--agent", "scripted"], runs_dir=tmp_path) == 1
+    assert cli.main(["run", "C07", "--agent", "scripted"], runs_dir=tmp_path) == 1
     out = capsys.readouterr().out
     assert "failed: run completed" in out
     run_id = out.split("gm resume ")[1].split()[0]
@@ -464,16 +464,16 @@ def test_gm_resume_continues_the_world_an_interrupted_run_saved_and_grades_it(
 
     assert cli.main(["resume", run_id], runs_dir=tmp_path) == 0
 
-    assert "C09 scripted 1/1: PASS" in capsys.readouterr().out
+    assert "C07 scripted 1/1: PASS" in capsys.readouterr().out
     (resumed,) = [path for path in tmp_path.glob("*.json") if path.stem != run_id]
     saved = json.loads(resumed.read_text(encoding="utf-8"))
     assert (saved["resumed_from"], saved["checks_applied"], saved["verdict"]) == (run_id, "all", "PASS")
     assert saved["trace"][0]["tool"] == "list_alerts" and len(saved["trace"]) == 36
 
 
-def stopped_c09(runs: Path, capsys: pytest.CaptureFixture[str]) -> str:
-    """Runs scripted C09 until its interrupt; returns the run id gm resume takes."""
-    assert cli.main(["run", "C09", "--agent", "scripted"], runs_dir=runs) == 1
+def stopped_c07(runs: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    """Runs scripted C07 until its interrupt; returns the run id gm resume takes."""
+    assert cli.main(["run", "C07", "--agent", "scripted"], runs_dir=runs) == 1
     return capsys.readouterr().out.split("gm resume ")[1].split()[0]
 
 
@@ -485,7 +485,7 @@ def resumed_record(runs: Path, run_id: str) -> dict[str, Any]:
 def test_gm_resume_counts_the_stopped_runs_usage_in_the_resumed_runs_totals(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
     stopped = tmp_path / f"{run_id}.json"
     record = json.loads(stopped.read_text(encoding="utf-8"))
     record["usage"].update(model_requests=7, input_tokens=900, output_tokens=40)
@@ -499,7 +499,7 @@ def test_gm_resume_counts_the_stopped_runs_usage_in_the_resumed_runs_totals(
 
 
 def test_gm_resume_continues_one_run_so_it_takes_no_repeat(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
 
     with pytest.raises(SystemExit) as refused:
         cli.main(["resume", run_id, "--repeat", "2"], runs_dir=tmp_path)
@@ -522,7 +522,7 @@ RUN_INPUTS = ("code_revision", "lock_hash", "scenario_hash", "checks_hash", "see
 def test_gm_resume_records_what_the_stopped_run_started_from(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
     stopped = edit_run_file(tmp_path, run_id, checks_hash="stopped", initial_state_hash="stopped")
 
     cli.main(["resume", run_id], runs_dir=tmp_path)
@@ -538,7 +538,7 @@ def test_gm_resume_records_what_the_stopped_run_started_from(
 def test_gm_resume_under_other_limits_than_the_stopped_runs_is_refused_even_when_allowed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], allow_dirty: list[str]
 ) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
     edit_run_file(tmp_path, run_id, limits={"tool_calls": 35, "model_requests": 30, "retries": None})
 
     assert cli.main(["resume", run_id, *allow_dirty], runs_dir=tmp_path) == 2
@@ -554,7 +554,7 @@ def test_gm_resume_under_other_limits_than_the_stopped_runs_is_refused_even_when
 def test_gm_resume_on_another_revision_is_refused_unless_allowed_and_then_recorded(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stopped_on: dict[str, Any]
 ) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
     edit_run_file(tmp_path, run_id, code_revision=stopped_on)
     now = {"sha": "1" * 40, "dirty": True}
     monkeypatch.setattr(provenance, "code_revision", lambda repo: now)
@@ -575,7 +575,7 @@ MODEL_RUN_LIMITS = {**run_limits.LIMITS, "retries": harness.RETRIES}
 def test_resuming_a_model_run_on_another_model_or_settings_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], clean_tree: None, changed: dict[str, Any]
 ) -> None:
-    run_id = stopped_c09(tmp_path, capsys)
+    run_id = stopped_c07(tmp_path, capsys)
     model = FunctionModel(reports_no_action)
     stopped = {
         "agent_version": "v1",
@@ -594,7 +594,7 @@ def test_resuming_a_model_run_on_another_model_or_settings_is_refused(
 def test_resuming_a_model_run_on_a_tree_with_changes_is_refused_unless_allowed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, revision: dict | None
 ) -> None:
-    model_run, scripted_run = stopped_c09(tmp_path / "v1", capsys), stopped_c09(tmp_path / "scripted", capsys)
+    model_run, scripted_run = stopped_c07(tmp_path / "v1", capsys), stopped_c07(tmp_path / "scripted", capsys)
     edit_run_file(tmp_path / "scripted", scripted_run, code_revision=revision)
     monkeypatch.setattr(provenance, "code_revision", lambda repo: revision)
     calls: list[str] = []
@@ -625,8 +625,8 @@ def test_resuming_a_model_run_on_a_tree_with_changes_is_refused_unless_allowed(
 def test_a_scripted_run_is_graded_against_every_check_whatever_its_since_tag(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(c09, "correct", c09.repeats_the_suspend)
-    run_id = stopped_c09(tmp_path, capsys)
+    monkeypatch.setattr(c07, "correct", c07.repeats_the_suspend)
+    run_id = stopped_c07(tmp_path, capsys)
 
     assert cli.main(["resume", run_id], runs_dir=tmp_path) == 1
 
@@ -637,5 +637,5 @@ def test_a_scripted_run_is_graded_against_every_check_whatever_its_since_tag(
 
 
 def test_gm_resume_without_a_saved_world_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["resume", "C09-scripted-missing"], runs_dir=tmp_path) == 2
-    assert "C09-scripted-missing" in capsys.readouterr().err
+    assert cli.main(["resume", "C07-scripted-missing"], runs_dir=tmp_path) == 2
+    assert "C07-scripted-missing" in capsys.readouterr().err

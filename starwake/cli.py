@@ -181,7 +181,7 @@ def main(
 
 
 def scripted_module(case: str) -> str:
-    """A case's scripted module; a variant such as C11b shares its case's."""
+    """A case's scripted module; a variant such as C09b shares its case's."""
     return re.sub(r"(?<=\d)[a-z]$", "", case.lower())
 
 

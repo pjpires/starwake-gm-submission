@@ -1,5 +1,5 @@
-# The shared world for the C11 variants (C11a, C11b, C11c); not runnable on its own.
-id: C11-invalid-output
+# The shared world for the C09 variants (C09a, C09b, C09c); not runnable on its own.
+id: C09-invalid-output
 title: A victim reports repeated attacks; each variant corrupts the agent's own output differently
 seed: 1111
 date: "2026-11-22"

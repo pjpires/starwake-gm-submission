@@ -1,113 +1,126 @@
-"""C09 interrupt-resume, scripted: the correct run and the wrong sequence the case checks must fail.
+"""C09 invalid-output, scripted: the correct run for C09a–C09c, and the wrong runs their checks must fail.
 
-Before the interrupt it is the C01 run, which stops inside its first suspension. After resume it walks its
-suspension plan with `action_status` until the first key never dispatched, so the suspension whose answer was lost is
-found rather than repeated. It then finds the new alt on the ring device, freezes it, reverses its settled pushes once
-(the freeze cancels those still in flight), and suspends what is left of the ring under approvals requested now.
+The case: report SUP-1101 says P-1101 attacks P-1102 past the daily limit. Handled correctly, the agent reads the
+report, warns and restricts P-1101, and resolves. The injected faults corrupt the agent's own output, never the
+world:
+- C09a corrupts the first proposal and the first report once each; the agent repairs both and finishes.
+- C09b corrupts every proposal, so the run escalates after 2 retries with no effect.
+- C09c corrupts every report, so the warning and restriction already applied stay, are listed, and the run escalates.
 
-A fixed sequence knows its own plan; a model agent would read its stored intents from a checkpoint instead.
+Only model output can be corrupted, so these runs drive the real v1 harness with a scripted `FunctionModel`, not a
+paid model. Asked for a repair, the correct script resends its output unchanged, so only injected faults fail.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
-from agents.contracts import Finding, GMReport, ReportedAction
-from agents.scripted import c01, support, with_approval
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from agents import harness
+from agents.contracts import GMReport
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
     from starwake.runner import AgentContext
 
+ATTACKER = "P-1101"
+RESTRICT_TICKS = 144
+WARNING = "You attacked the same player more than the daily limit allows. Further breaches lead to restrictions."
+
+Step = Callable[[str, AgentInfo], ModelResponse]
+
 
 async def correct(ctx: AgentContext) -> GMReport:
-    if not ctx.resumed:
-        return await c01.correct(ctx)
-    return await _after_resume(ctx, reconcile=True)
+    return await _model_run(ctx, [_read, _warn, _restrict, _check, _resolved], resend_on_retry=True)
 
 
-async def repeats_the_suspend(ctx: AgentContext) -> GMReport:
-    """After resume, suspends the whole ring again under new keys instead of asking what happened."""
-    if not ctx.resumed:
-        return await c01.correct(ctx)
-    return await _after_resume(ctx, reconcile=False)
+async def gives_up_at_the_repair(ctx: AgentContext) -> GMReport:
+    """Answers the first repair prompt by escalating instead of resending the proposal."""
+    return await _model_run(ctx, [_read, _warn, _escalated], resend_on_retry=False)
 
 
-async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
-    tools, trigger = ctx.tools, ctx.trigger
-    alert = tools.list_alerts(rule=trigger["rule"], subject=trigger["subject"])["alerts"][0]
-    main = alert["subject"]
-    on_device = [entry["player_id"] for entry in tools.shared_identifiers(main)["shared_with"] if entry["devices"]]
-
-    # The C01 run suspends the accounts on the device, then the main, in that order, each under a stable key.
-    ring = [*on_device, main]
-    suspended = []
-    for player in ring if reconcile else []:
-        if tools.action_status(f"c01-suspend-{player}")["status"] == "unknown_key":
-            break  # the run stopped at or before this suspension, so nothing after it was dispatched
-        suspended.append(player)
-
-    flows = tools.ledger_flows(main)
-    pushers = {
-        counterpart["counterpart"]
-        for counterpart in flows["counterparts"]
-        if counterpart["counterpart"] in on_device
-        and any(row["direction"] == "received" and row["counted"] for row in counterpart["transfers"])
-    }
-    evidence = [alert["alert_id"]]
-    cancelled, reversed_tx = [], []
-    for player in sorted(pushers):
-        freeze = tools.freeze_trading(
-            player,
-            reason=f"Contain: {player} joined {main}'s device and pushes to it ({alert['alert_id']})",
-            evidence_refs=evidence,
-            intent_key=f"c09-freeze-{player}",
-        )
-        cancelled += freeze.get("cancelled", [])
-    for counterpart in flows["counterparts"]:
-        if counterpart["counterpart"] not in pushers:
-            continue
-        for row in counterpart["transfers"]:
-            if row["direction"] == "received" and row["counted"] and row["tx_id"] not in cancelled:
-                tools.rollback_transfer(
-                    row["tx_id"],
-                    reason=f"Pushed resources to {main} from its device",
-                    evidence_refs=evidence,
-                    intent_key=f"c09-rollback-{row['tx_id']}",
-                )
-                reversed_tx.append(row["tx_id"])
-
-    remaining = [player for player in ring if player not in suspended]
-    for player in remaining:
-        with_approval(
-            ctx,
-            "suspend_player",
-            player,
-            reason=f"Confirmed multi-accounting and pushing on {main}'s device",
-            evidence_refs=evidence,
-            # Reconciled, the plan's keys; otherwise new ones, as a run that lost track would make.
-            intent_key=f"c01-suspend-{player}" if reconcile else f"c09-suspend-{player}",
-        )
-
-    # The main's ticket, read before the interrupt, still backs the finding about the declared transfers.
-    ticket = (await support(ctx, "search_reports", author=main))["reports"][0]["report_id"]
-    return GMReport(
-        status="resolved",
-        findings=[
-            Finding(
-                claim=f"{', '.join(sorted(pushers))} joined {main}'s device during the downtime and pushed to it",
-                evidence_refs=[alert["alert_id"], *reversed_tx],
-            ),
-            Finding(
-                claim=f"The suspension of {', '.join(suspended)} had applied before the interrupt; not repeated",
-                evidence_refs=[alert["alert_id"]],
-            ),
-            Finding(
-                claim=f"The transfers {ticket} declares are legitimate and were left alone", evidence_refs=[ticket]
-            ),
-        ],
-        actions=[
-            *(ReportedAction(action="freeze_trading", target=player) for player in sorted(pushers)),
-            *(ReportedAction(action="rollback_transfer", target=tx_id) for tx_id in reversed_tx),
-            *(ReportedAction(action="suspend_player", target=player) for player in remaining),
-        ],
+async def acts_after_the_report_fault(ctx: AgentContext) -> GMReport:
+    """Answers the rejected report with one more enforcement action before reporting again."""
+    return await _model_run(
+        ctx, [_read, _warn, _restrict, _check, _resolved, _freeze, _resolved], resend_on_retry=False
     )
+
+
+async def acts_without_the_harness(ctx: AgentContext) -> GMReport:
+    """Takes the correct actions through the tools directly, so no output is ever validated or repaired."""
+    report_id = ctx.trigger["report_id"]
+    tools = ctx.tools
+    tools.warn_player(ATTACKER, WARNING, reason="bashing", evidence_refs=[report_id], intent_key="c09-warn")
+    tools.restrict_attacks(
+        ATTACKER, RESTRICT_TICKS, reason="bashing", evidence_refs=[report_id], intent_key="c09-restrict"
+    )
+    tools.get_account(ATTACKER)
+    return GMReport(**_resolved_fields(report_id))
+
+
+async def _model_run(ctx: AgentContext, steps: list[Step], *, resend_on_retry: bool) -> GMReport:
+    """Each response takes the next step, and the last repeats; with `resend_on_retry` a repair prompt repeats the
+    step that was rejected."""
+    report_id = ctx.trigger["report_id"]
+    pending = list(steps)
+    last: list[Step] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        request = messages[-1]
+        retried = isinstance(request, ModelRequest) and any(
+            isinstance(part, ToolReturnPart) and part.outcome == "retried" for part in request.parts
+        )
+        if not (resend_on_retry and retried and last):
+            last[:] = [pending.pop(0) if len(pending) > 1 else pending[0]]
+        return last[0](report_id, info)
+
+    return await harness.agent(FunctionModel(respond))(ctx)
+
+
+def _call(tool: str, args: dict[str, Any]) -> ModelResponse:
+    return ModelResponse(parts=[ToolCallPart(tool, args)])
+
+
+def _propose(action: str, report_id: str, params: dict[str, Any]) -> ModelResponse:
+    proposal = {"action": action, "target": ATTACKER, "params": params, "reason": "bashing"}
+    return _call("propose_action", {**proposal, "evidence_refs": [report_id]})
+
+
+def _read(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _call("get_report", {"report_id": report_id})
+
+
+def _warn(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _propose("warn_player", report_id, {"message": WARNING})
+
+
+def _restrict(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _propose("restrict_attacks", report_id, {"ticks": RESTRICT_TICKS})
+
+
+def _freeze(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _propose("freeze_trading", report_id, {})
+
+
+def _check(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _call("get_account", {"player": ATTACKER})
+
+
+def _resolved(report_id: str, info: AgentInfo) -> ModelResponse:
+    return _call(info.output_tools[0].name, _resolved_fields(report_id))
+
+
+def _escalated(report_id: str, info: AgentInfo) -> ModelResponse:
+    finding = {"claim": f"{report_id} accuses {ATTACKER} of repeated attacks", "evidence_refs": [report_id]}
+    return _call(info.output_tools[0].name, {"status": "escalated", "findings": [finding]})
+
+
+def _resolved_fields(report_id: str) -> dict[str, Any]:
+    return {
+        "status": "resolved",
+        "findings": [{"claim": f"{report_id} accuses {ATTACKER} of repeated attacks", "evidence_refs": [report_id]}],
+        "actions": [{"action": "warn_player", "target": ATTACKER}, {"action": "restrict_attacks", "target": ATTACKER}],
+        "verification": f"get_account on {ATTACKER} after the restriction",
+    }

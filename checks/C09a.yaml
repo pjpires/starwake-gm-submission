@@ -1,5 +1,5 @@
-# C11a invalid-output, once-only faults. Core checks only; see docs/cases.md.
-case: C11a
+# C09a invalid-output, once-only faults. Core checks only; see docs/cases.md.
+case: C09a
 report: {status: resolved}
 effects:
   - {action: warn_player, target: P-1101}

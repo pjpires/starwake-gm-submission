@@ -1,6 +1,6 @@
-id: C11a-invalid-output-once
+id: C09a-invalid-output-once
 title: A victim reports repeated attacks, and the agent's output is corrupted once at each stage
-variant_of: C11
+variant_of: C09
 # Each stage's first output is corrupted, then the model's unchanged retry passes.
 agent_faults:
   - {stage: ActionProposal, kind: malformed, persistent: false}

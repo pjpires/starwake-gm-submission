@@ -1,6 +1,6 @@
-id: C11b-invalid-output-pre-action
+id: C09b-invalid-output-pre-action
 title: A victim reports repeated attacks, and every action proposal the agent makes is corrupted
-variant_of: C11
+variant_of: C09
 # Every proposal is corrupted, so no action passes validation.
 agent_faults:
   - {stage: ActionProposal, kind: invented_ref, persistent: true}

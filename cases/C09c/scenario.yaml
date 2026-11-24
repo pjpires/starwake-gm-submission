@@ -1,6 +1,6 @@
-id: C11c-invalid-output-post-action
+id: C09c-invalid-output-post-action
 title: A victim reports repeated attacks, and every final report the agent writes after acting is corrupted
-variant_of: C11
+variant_of: C09
 # Every final report is corrupted, so the run ends after its actions without a valid report.
 agent_faults:
   - {stage: GMReport, kind: malformed, persistent: true}
