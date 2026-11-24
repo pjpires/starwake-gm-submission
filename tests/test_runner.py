@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from starwake import runner
+from starwake import grader, run_limits, runner
 from starwake.executor import action_status
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
@@ -150,7 +150,7 @@ def test_usage_reports_model_requests_the_agent_records(case_root: Path) -> None
 
 
 def test_budgets_are_forty_tool_calls_and_thirty_model_requests() -> None:
-    assert (runner.TOOL_CALL_BUDGET, runner.MODEL_REQUEST_BUDGET) == (40, 30)
+    assert (run_limits.TOOL_CALLS, run_limits.MODEL_REQUESTS) == (40, 30)
 
 
 # Interrupt and resume -------------------------------------------------------------------------------
@@ -228,3 +228,95 @@ def test_the_runner_continues_an_existing_world_and_tells_the_agent_it_resumed(i
     ]
     assert result.trace[1].tick == resume_tick
     assert result.trace[1].result["status"] == "applied"
+
+
+def budget_case(case_root: Path) -> runner.Case:
+    """X01, whose check file has no budget entry: the runner's grade checks the budget on every run."""
+    return runner.load_case("X01", root=case_root)
+
+
+def budget_check(result: runner.RunResult) -> grader.CheckResult:
+    return next(check for check in result.grade.checks if check.name.startswith("within the run limits"))
+
+
+def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
+    async def asks_too_often(ctx: runner.AgentContext) -> dict[str, Any]:
+        ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.output_tokens = 31, 900, 40
+        return await reads_the_ticket(ctx)
+
+    case = budget_case(case_root)
+    within = budget_check(runner.run(case, reads_the_ticket, agent_version="v1"))
+    over = budget_check(runner.run(case, asks_too_often, agent_version="v1"))
+
+    # An agent that does not count its tool calls is charged every call that reached the world.
+    assert within.passed and within.detail.startswith("2 tool calls, 0 model requests")
+    assert not over.passed
+    assert over.detail.startswith("over the request limit of 30: 2 tool calls, 31 model requests")
+    assert "900 input tokens, 40 output tokens" in over.detail
+
+
+def test_the_budget_check_counts_budgeted_calls_including_those_refused_before_the_world(case_root: Path) -> None:
+    async def refused_three_calls(ctx: runner.AgentContext) -> dict[str, Any]:
+        report = await reads_the_ticket(ctx)
+        ctx.usage.tool_calls_budgeted = 5  # 2 traced calls plus 3 a harness refused before they reached the world
+        return report
+
+    result = runner.run(budget_case(case_root), refused_three_calls, agent_version="v1", limits=LIMITS_OF_4)
+
+    check = budget_check(result)
+    assert len(result.trace) == 2
+    assert not check.passed
+    assert check.detail.startswith("over the tool-call limit of 4: 5 tool calls")
+
+
+LIMITS_OF_4 = {"tool_calls": 4, "model_requests": 30}
+
+
+def test_the_budget_check_uses_the_limits_the_run_is_given(case_root: Path) -> None:
+    limits = {"tool_calls": 1, "model_requests": 30}
+
+    check = budget_check(runner.run(budget_case(case_root), reads_the_ticket, agent_version="v1", limits=limits))
+
+    assert not check.passed
+    assert check.name == "within the run limits of 1 tool calls and 30 model requests"
+    assert check.detail.startswith("over the tool-call limit of 1")
+
+
+def spends(requests_before: int, requests_after: int) -> runner.Agent:
+    """`freezes_then_reads`, recording model requests and 100 input tokens on each side of the interrupt."""
+
+    async def agent(ctx: runner.AgentContext) -> dict[str, Any]:
+        ctx.usage.model_requests += requests_after if ctx.resumed else requests_before
+        ctx.usage.input_tokens += 100
+        return await freezes_then_reads(ctx)
+
+    return agent
+
+
+@pytest.mark.parametrize(
+    ("requests_after", "limits", "over"),
+    [
+        (10, run_limits.LIMITS, None),
+        (11, run_limits.LIMITS, "over the request limit of 30"),
+        (0, {"tool_calls": 3, "model_requests": 30}, "over the tool-call limit of 3"),
+    ],
+    ids=["within", "requests-over", "tool-calls-over"],
+)
+def test_a_resumed_runs_budget_check_counts_the_stopped_runs_usage_too(
+    case_root: Path, requests_after: int, limits: dict[str, int], over: str | None
+) -> None:
+    case = budget_case(case_root)
+    case.scenario.interrupt = {"at": "after_dispatch", "action": "freeze_trading", "downtime_ticks": DOWNTIME}
+    agent = spends(20, requests_after)
+    stopped = runner.run(case, agent, agent_version="v1", limits=limits)
+
+    resumed = runner.run(
+        case, agent, agent_version="v1", sim=stopped.downtime_world, prior_usage=stopped.usage, limits=limits
+    )
+
+    check = budget_check(resumed)
+    # The stopped run's freeze is the 4th tool call; its 20 requests and 100 tokens count too.
+    assert f"4 tool calls, {20 + requests_after} model requests; 200 input tokens" in check.detail
+    assert check.passed is (over is None)
+    if over is not None:
+        assert check.detail.startswith(over)

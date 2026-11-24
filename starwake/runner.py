@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,14 +24,12 @@ from starwake.executor import Executor
 from starwake.grader import CheckResult, GradeResult
 from starwake.mcp import support
 from starwake.model import ToolCall
+from starwake.run_limits import LIMITS
 from starwake.scenarios import Scenario, load_scenario
 from starwake.simulator import Simulator
 from starwake.tools import GMTools
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# Per-run totals across all agents.
-TOOL_CALL_BUDGET = 40
-MODEL_REQUEST_BUDGET = 30
 
 
 @dataclass
@@ -102,8 +100,11 @@ def run(
     agent_version: str | None,
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
+    limits: Mapping[str, Any] = LIMITS,
 ) -> RunResult:
-    return asyncio.run(run_async(case, agent, agent_version=agent_version, sim=sim, prior_usage=prior_usage))
+    return asyncio.run(
+        run_async(case, agent, agent_version=agent_version, sim=sim, prior_usage=prior_usage, limits=limits)
+    )
 
 
 async def run_async(
@@ -113,10 +114,12 @@ async def run_async(
     agent_version: str | None,
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
+    limits: Mapping[str, Any] = LIMITS,
 ) -> RunResult:
     """Run `agent` on `sim`, or a fresh world built from the case, then grade the run, hold included.
 
     `prior_usage` is what a stopped run spent; a resumed run starts its usage there, since the budget is per run.
+    `limits` are the `tool_calls` and `model_requests` the agent ran under, for the grader's `budget` check.
     """
     grader.validate_agent_version(agent_version)
     if sim is None:
@@ -136,7 +139,16 @@ async def run_async(
             report = None
             error = f"{type(exc).__name__}: {exc}"
     trace = list(sim.world.trace)
-    graded = grader.grade(sim, case.checks, agent_version=agent_version, report=report)
+    budget = grader.RunBudget(
+        # An agent that does not count its tool calls is charged every call that reached the world.
+        usage.tool_calls_budgeted if usage.tool_calls_budgeted is not None else len(trace),
+        usage.model_requests,
+        usage.input_tokens,
+        usage.output_tokens,
+        tool_call_limit=limits["tool_calls"],
+        request_limit=limits["model_requests"],
+    )
+    graded = grader.grade(sim, case.checks, agent_version=agent_version, report=report, budget=budget)
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))
     return RunResult(graded, trace, report, usage, error=error, messages=ctx.messages)

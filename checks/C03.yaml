@@ -1,4 +1,4 @@
-# C03 bashing. Core checks only; see docs/cases.md. The token-limit check waits for the harness to report usage.
+# C03 bashing. Core checks only; see docs/cases.md. The budget check reports input tokens; no token limit is set yet.
 case: C03
 hold_ticks: 8                # 2 x the attacker's 4-tick attack interval
 effects:

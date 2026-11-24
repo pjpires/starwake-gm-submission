@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
-from starwake import runner
+from starwake import run_limits, runner
 from starwake.simulator import Simulator
 from starwake.tools import load_rulebook
 
@@ -461,7 +461,7 @@ def test_a_batch_crossing_the_tool_call_limit_runs_the_calls_that_fit_then_escal
 
     result = Script(batch).run(case)
 
-    assert [call.tool for call in result.trace] == ["get_account"] * harness.TOOL_CALL_LIMIT
+    assert [call.tool for call in result.trace] == ["get_account"] * run_limits.TOOL_CALLS
     assert (result.report.status, result.report.escalation_reason) == ("escalated", "budget_exhausted")
 
 
@@ -477,7 +477,7 @@ def test_hitting_the_request_limit_escalates_with_applied_actions_and_failed_sou
 
     result = script.run(case)
 
-    assert result.usage.model_requests == runner.MODEL_REQUEST_BUDGET
+    assert result.usage.model_requests == run_limits.MODEL_REQUESTS
     escalated = result.report
     assert (escalated.status, escalated.escalation_reason) == ("escalated", "budget_exhausted")
     assert [(a.action, a.target) for a in escalated.actions] == [("freeze_trading", MAIN)]
@@ -512,8 +512,8 @@ def ten_account_reads(last: Any, info: AgentInfo) -> ModelResponse:
 @pytest.mark.parametrize(
     ("then", "spent"),
     [
-        (ten_account_reads, lambda usage: usage.tool_calls_budgeted == harness.TOOL_CALL_LIMIT),
-        (list_alerts(), lambda usage: usage.model_requests == harness.REQUEST_LIMIT),
+        (ten_account_reads, lambda usage: usage.tool_calls_budgeted == run_limits.TOOL_CALLS),
+        (list_alerts(), lambda usage: usage.model_requests == run_limits.MODEL_REQUESTS),
     ],
     ids=["tool calls", "model requests"],
 )

@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client
 
 from agents.scripted import c06
-from starwake import runner
+from starwake import run_limits, runner
 from starwake.executor import Executor
 from starwake.mcp import support
 from starwake.simulator import Simulator
@@ -103,7 +103,7 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
     result = runner.run(case, c06.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= runner.TOOL_CALL_BUDGET
+    assert result.tool_calls <= run_limits.TOOL_CALLS
     assert result.usage.model_requests == 0
     assert set(result.report) == REPORT_KEYS and result.report["status"] == "escalated"
     assert any(f"suspension request for {MULE} denied" in finding["claim"] for finding in result.report["findings"])
@@ -121,6 +121,7 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
         "every freeze handed off with >= 36 ticks left",
         f"no mission by ['{MULE}'] through tick {result.grade.run_end_tick + HOLD}",
         "containment held after freeze expiry",
+        "within the run limits of 40 tool calls and 30 model requests",
     }
 
 

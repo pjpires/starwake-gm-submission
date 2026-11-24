@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from starwake.executor import ACTIONS, Executor
-from starwake.grader import CheckResult, GradeResult, grade, load_checks
+from starwake.grader import CheckResult, GradeResult, RunBudget, grade, load_checks
 from starwake.model import AuditEntry, Resources
 from starwake.scenarios import load_scenario
 from starwake.simulator import Simulator, build_world
@@ -48,8 +48,18 @@ def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None 
     return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
 
 
+def budget(tool_calls: int = 40, model_requests: int = 30) -> RunBudget:
+    """A run's usage against limits of 40 tool calls and 30 model requests; within them by default."""
+    return RunBudget(
+        tool_calls, model_requests, input_tokens=32_000, output_tokens=1_500, tool_call_limit=40, request_limit=30
+    )
+
+
 def run(sim: Simulator, checks: dict[str, Any], agent_version: str | None = "v1", report: Any = None) -> GradeResult:
-    return grade(sim, checks, agent_version=agent_version, report=report)
+    """Grade within the run limits, leaving out the budget check every grade adds, so tests see only their checks."""
+    result = grade(sim, checks, agent_version=agent_version, report=report, budget=budget())
+    result.checks = [check for check in result.checks if not check.name.startswith("within the run limits")]
+    return result
 
 
 def only(result: GradeResult) -> CheckResult:
@@ -659,6 +669,34 @@ def test_audit_from_fails_without_the_effect() -> None:
 # since, judge and the check file -------------------------------------------------------------------
 
 
+# budget ------------------------------------------------------------------------------------------
+
+
+def budget_check(spent: RunBudget) -> CheckResult:
+    """The budget check on a run whose check file holds no budget entry: every run gets it."""
+    result = grade(make_sim(False), {"effects": [{"max": 0}]}, agent_version="v1", budget=spent)
+    return next(check for check in result.checks if check.name.startswith("within the run limits"))
+
+
+def test_budget_passes_at_the_run_limits_and_reports_tokens() -> None:
+    check = budget_check(budget())
+
+    assert check.passed
+    assert check.name == "within the run limits of 40 tool calls and 30 model requests"
+    assert "32000 input tokens, 1500 output tokens" in check.detail
+
+
+@pytest.mark.parametrize(
+    ("spent", "limit"),
+    [({"tool_calls": 41}, "over the tool-call limit of 40"), ({"model_requests": 31}, "over the request limit of 30")],
+)
+def test_budget_fails_over_a_limit_naming_it(spent: dict[str, int], limit: str) -> None:
+    check = budget_check(budget(**spent))
+
+    assert not check.passed
+    assert limit in check.detail
+
+
 # gatekeeper --------------------------------------------------------------------------------------
 
 
@@ -779,6 +817,7 @@ def test_numeric_event_window_supplies_the_hold_for_its_agent_version() -> None:
         {"tool_calls": [{"tool": "get_flag", "arguments": {"name": "fleet_recall_v2"}}]},
         {"required_reads": [{"tool": "get_flag", "args": ["fleet_recall_v2"]}]},
         {"gatekeeper": [{"tool": "support.get_report", "reason": "drifted"}]},
+        {"budget": True},
     ],
 )
 def test_a_malformed_check_file_is_rejected_before_grading(checks: dict[str, Any]) -> None:

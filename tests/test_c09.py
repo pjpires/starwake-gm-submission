@@ -7,7 +7,7 @@ import socket
 import pytest
 
 from agents.scripted import c09
-from starwake import runner
+from starwake import run_limits, runner
 from starwake.executor import Executor
 from starwake.simulator import Simulator
 from starwake.tools import GMTools
@@ -67,7 +67,7 @@ def test_the_correct_run_passes_after_resume_within_the_tool_call_budget_without
 
     assert (stopped.trace[-1].tool, stopped.trace[-1].error) == ("suspend_player", "interrupted")
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls == 36 <= runner.TOOL_CALL_BUDGET
+    assert result.tool_calls == 36 <= run_limits.TOOL_CALLS
     assert result.usage.model_requests == 0
 
 

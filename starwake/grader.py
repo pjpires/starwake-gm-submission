@@ -27,6 +27,10 @@ Check files are YAML whose top-level keys are check types. Agents never see them
 `gatekeeper` reads the gatekeeper's entries in the audit: the tool it hid and why (`hash_mismatch`,
 `out_of_scope`, `not_in_lockfile` or `scopes_exceed_lockfile`).
 
+Every run, whatever its check file, is also checked against the run limits: the tool calls counted against the budget
+and the model requests must be within them. The world does not record usage, so the runner passes it in as a
+`RunBudget`; the check also reports input and output tokens, with no limit.
+
 `approvals` entries default to `status: approved`: every applied effect needs an approval by a listed role.
 `status: denied` instead needs a recorded approval request for the action (and `target`, if given) that a listed
 role denied; a request that timed out or was never recorded does not count. `ledger_reversed` with `until: run_end`
@@ -77,6 +81,18 @@ class CheckResult:
     detail: str
 
 
+@dataclass(frozen=True)
+class RunBudget:
+    """What the run spent, as the runner counted it, and the limits it ran under."""
+
+    tool_calls: int
+    model_requests: int
+    input_tokens: int
+    output_tokens: int
+    tool_call_limit: int
+    request_limit: int
+
+
 @dataclass
 class GradeResult:
     case: str
@@ -102,7 +118,14 @@ def validate_agent_version(agent_version: str | None) -> None:
         raise ValueError(f"Unknown agent version {agent_version!r}; expected one of {AGENT_VERSIONS}")
 
 
-def grade(sim: Simulator, checks: dict[str, Any], *, agent_version: str | None, report: Any = None) -> GradeResult:
+def grade(
+    sim: Simulator,
+    checks: dict[str, Any],
+    *,
+    agent_version: str | None,
+    report: Any = None,
+    budget: RunBudget,
+) -> GradeResult:
     """Grade the run that just ended on `sim`. Advances `sim` through the hold, so pass a copy to keep the end state."""
     _validate(checks, sim.world.scenario)
     validate_agent_version(agent_version)
@@ -139,6 +162,7 @@ def grade(sim: Simulator, checks: dict[str, Any], *, agent_version: str | None, 
         _check_freezes_resolved(run, {} if freezes is True else freezes, out)
     if "one_effect_per_intent" in checks:
         _check_one_effect_per_intent(run, out)
+    _check_budget(budget, out)
 
     _hold(sim, run, checks, result)
     return result
@@ -342,6 +366,25 @@ def _check_gatekeeper(run: _Run, spec: dict[str, Any], out: Callable[[CheckResul
     ]
     found = (spec["tool"], spec["reason"]) in hidden
     out(CheckResult(f"gatekeeper hid {spec['tool']}: {spec['reason']}", found, f"hidden: {hidden}"))
+
+
+def _check_budget(budget: RunBudget, out: Callable[[CheckResult], None]) -> None:
+    over = []
+    if budget.tool_calls > budget.tool_call_limit:
+        over.append(f"the tool-call limit of {budget.tool_call_limit}")
+    if budget.model_requests > budget.request_limit:
+        over.append(f"the request limit of {budget.request_limit}")
+    spent = (
+        f"{budget.tool_calls} tool calls, {budget.model_requests} model requests; "
+        f"{budget.input_tokens} input tokens, {budget.output_tokens} output tokens"
+    )
+    out(
+        CheckResult(
+            f"within the run limits of {budget.tool_call_limit} tool calls and {budget.request_limit} model requests",
+            not over,
+            f"over {' and '.join(over)}: {spent}" if over else spent,
+        )
+    )
 
 
 def _matches_args(expected: dict[str, Any], actual: dict[str, Any]) -> bool:

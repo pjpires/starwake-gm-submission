@@ -1,11 +1,10 @@
 """The `gm` command line: `gm run <case> --agent v1|scripted [--repeat N]` runs a case N times and grades each run.
 
 Each run writes its own run file and prints one line; a total line follows. Runs of one invocation share a batch id,
-and each file records what the run started from (code revision, lock, model, case files, seed, start state, limits)
-so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`, graded against every
-check whatever its `since` tag. A model agent reads
-`OPENAI_API_KEY` and `OPENAI_MODEL` from the environment; `.env` in the current directory fills in whichever is not
-set.
+and each file records what the run started from (code revision, lock, tool catalog, model, case files, seed, start
+state, limits) so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`, graded
+against every check whatever its `since` tag. A model agent reads `OPENAI_API_KEY` and `OPENAI_MODEL` from the
+environment; `.env` in the current directory fills in whichever is not set.
 
 A run an interrupt stopped also saves the world the runner advanced through the downtime, next to its run file;
 `gm resume <run id>` continues the same agent in that world, then grades the run.
@@ -32,9 +31,9 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
-from agents import harness
+from agents import gatekeeper, harness
 from agents.versions import VERSIONS
-from starwake import provenance, runner
+from starwake import provenance, run_limits, runner
 from starwake.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
@@ -100,7 +99,7 @@ def main(
         # A scripted agent is a reference run of the target behaviour, so every check applies; since tags compare
         # model versions.
         make_agent, checks_for = (lambda: module.correct), None
-        limits = {"tool_calls": runner.TOOL_CALL_BUDGET, "model_requests": runner.MODEL_REQUEST_BUDGET, "retries": None}
+        limits = {**run_limits.LIMITS, "retries": None}
     else:
         if model is None:
             try:
@@ -109,11 +108,7 @@ def main(
                 print(missing, file=sys.stderr)
                 return 2
         make_agent, checks_for = functools.partial(VERSIONS[args.agent], model, settings), args.agent
-        limits = {
-            "tool_calls": harness.TOOL_CALL_LIMIT,
-            "model_requests": harness.REQUEST_LIMIT,
-            "retries": harness.RETRIES,
-        }
+        limits = {**run_limits.LIMITS, "retries": harness.RETRIES}
 
     case = runner.load_case(args.case, cases_root)
     inputs = run_inputs(case, cases_root, limits)
@@ -131,6 +126,14 @@ def main(
                 )
                 return 2
             inputs["resume_code_revision"] = revision
+        if limits != stopped_run["limits"]:
+            # Even with --allow-dirty: the run file keeps the stopped run's limits, so the grade must use them too.
+            print(
+                f"Run {args.run_id} ran under the limits {stopped_run['limits']}, not this code's {limits}; one run "
+                "would be held to two budgets. Restore the code it ran on. Nothing was run.",
+                file=sys.stderr,
+            )
+            return 2
         used = {"model": model.model_name if model is not None else None, "model_settings": plain(settings)}
         if any(used[key] != stopped_run[key] for key in used):
             print(
@@ -152,7 +155,9 @@ def main(
     repeat = args.repeat if args.command == "run" else 1
     records = []
     for index in range(1, repeat + 1):
-        result = runner.run(case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage)
+        result = runner.run(
+            case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage, limits=inputs["limits"]
+        )
         batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
         record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
         if sim is not None:
@@ -195,6 +200,7 @@ def run_inputs(case: runner.Case, cases_root: Path, limits: dict[str, Any]) -> d
     return {
         "code_revision": provenance.code_revision(runner.REPO_ROOT),
         "lock_hash": provenance.file_hash(runner.REPO_ROOT / "uv.lock"),
+        "catalog_lock_hash": provenance.file_hash(gatekeeper.LOCK_FILE),
         "scenario_hash": provenance.file_hash(case.scenario.path),
         "checks_hash": provenance.file_hash(cases_root / "checks" / f"{case.case_id}.yaml"),
         **provenance.start_state(case.scenario),

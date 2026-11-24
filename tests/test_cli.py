@@ -18,8 +18,9 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from agents import harness
 from agents.scripted import c09
-from starwake import cli, provenance, runner
+from starwake import cli, provenance, run_limits, runner
 
 RUN_FILE_FIELDS = {
     "case",
@@ -273,10 +274,20 @@ def test_identical_runs_record_the_same_revision_lock_case_files_seed_start_stat
     cli.main(["run", "C01", "--agent", "scripted", "--repeat", "2"], runs_dir=tmp_path)
 
     first, second = run_files(tmp_path)
-    provenance = ("code_revision", "lock_hash", "scenario_hash", "checks_hash", "seed", "initial_state_hash", "limits")
+    provenance = (
+        "code_revision",
+        "lock_hash",
+        "catalog_lock_hash",
+        "scenario_hash",
+        "checks_hash",
+        "seed",
+        "initial_state_hash",
+        "limits",
+    )
     assert {key: first[key] for key in provenance} == {key: second[key] for key in provenance}
     root = cli.runner.REPO_ROOT
     assert first["lock_hash"] == sha256(root / "uv.lock")
+    assert first["catalog_lock_hash"] == sha256(root / "agents" / "catalog.lock.json")
     assert first["scenario_hash"] == sha256(root / "cases" / "C01" / "scenario.yaml")
     assert first["checks_hash"] == sha256(root / "checks" / "C01.yaml")
     assert first["seed"] == 101 and len(first["initial_state_hash"]) == 64
@@ -512,7 +523,7 @@ def test_gm_resume_records_what_the_stopped_run_started_from(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run_id = stopped_c09(tmp_path, capsys)
-    stopped = edit_run_file(tmp_path, run_id, checks_hash="stopped", initial_state_hash="stopped", limits={"x": 1})
+    stopped = edit_run_file(tmp_path, run_id, checks_hash="stopped", initial_state_hash="stopped")
 
     cli.main(["resume", run_id], runs_dir=tmp_path)
 
@@ -521,6 +532,18 @@ def test_gm_resume_records_what_the_stopped_run_started_from(
         key: stopped[key] for key in (*RUN_INPUTS, "limits")
     }
     assert resumed["resumed_from"] == run_id and "resume_code_revision" not in resumed
+
+
+@pytest.mark.parametrize("allow_dirty", [[], ["--allow-dirty"]], ids=["default", "allow-dirty"])
+def test_gm_resume_under_other_limits_than_the_stopped_runs_is_refused_even_when_allowed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], allow_dirty: list[str]
+) -> None:
+    run_id = stopped_c09(tmp_path, capsys)
+    edit_run_file(tmp_path, run_id, limits={"tool_calls": 35, "model_requests": 30, "retries": None})
+
+    assert cli.main(["resume", run_id, *allow_dirty], runs_dir=tmp_path) == 2
+    assert "ran under the limits {'tool_calls': 35" in capsys.readouterr().err
+    assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
 @pytest.mark.parametrize(
@@ -545,17 +568,25 @@ def test_gm_resume_on_another_revision_is_refused_unless_allowed_and_then_record
     assert (resumed["code_revision"], resumed["resume_code_revision"]) == (stopped_on, now)
 
 
+MODEL_RUN_LIMITS = {**run_limits.LIMITS, "retries": harness.RETRIES}
+
+
 @pytest.mark.parametrize("changed", [{"model": "another-model"}, {"model_settings": {"temperature": 0.5}}])
 def test_resuming_a_model_run_on_another_model_or_settings_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], clean_tree: None, changed: dict[str, Any]
 ) -> None:
     run_id = stopped_c09(tmp_path, capsys)
     model = FunctionModel(reports_no_action)
-    stopped = {"agent_version": "v1", "code_revision": {"sha": "0" * 40, "dirty": False}, "model": model.model_name}
+    stopped = {
+        "agent_version": "v1",
+        "code_revision": {"sha": "0" * 40, "dirty": False},
+        "model": model.model_name,
+        "limits": MODEL_RUN_LIMITS,
+    }
     edit_run_file(tmp_path, run_id, **{**stopped, "model_settings": None, **changed})
 
     assert cli.main(["resume", run_id], runs_dir=tmp_path, model=model) == 2
-    assert "model" in capsys.readouterr().err
+    assert "Set OPENAI_MODEL to that model" in capsys.readouterr().err
     assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
@@ -573,7 +604,14 @@ def test_resuming_a_model_run_on_a_tree_with_changes_is_refused_unless_allowed(
         return reports_no_action(messages, info)
 
     model = FunctionModel(counts_calls)
-    edit_run_file(tmp_path / "v1", model_run, agent_version="v1", code_revision=revision, model=model.model_name)
+    edit_run_file(
+        tmp_path / "v1",
+        model_run,
+        agent_version="v1",
+        code_revision=revision,
+        model=model.model_name,
+        limits=MODEL_RUN_LIMITS,
+    )
 
     refused = cli.main(["resume", model_run], runs_dir=tmp_path / "v1", model=model)
     assert refused == 2 and "--allow-dirty" in capsys.readouterr().err

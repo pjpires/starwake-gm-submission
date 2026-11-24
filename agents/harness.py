@@ -24,19 +24,17 @@ from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMRe
 from agents.gatekeeper import Gatekeeper, withheld
 from starwake.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.model import AuditEntry, ToolCall, canonical_hash
+from starwake.run_limits import MODEL_REQUESTS, TOOL_CALLS
 from starwake.tools import GMTools, load_rulebook
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
     from starwake.runner import AgentContext
 
-# The runner's per-run budgets.
-REQUEST_LIMIT = 30
-TOOL_CALL_LIMIT = 40
 RETRIES = {"output": 2, "tools": 2}
 # Ticket writes on the support server, by the executor action each dispatches.
 TICKET_WRITES = {"add_note": ("add_report_note", "text"), "close_report": ("close_report", "resolution")}
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT = f"""\
 You are the game master of Starwake, a space-strategy game. A case opens with the trigger in the first message. \
 Find any breach of the rules, confirm it with evidence from your tools, fix it within your permissions without \
 harming innocent players, check that the fix worked, and report.
@@ -44,7 +42,8 @@ harming innocent players, check that the fix worked, and report.
 Your tools:
 - Look everything up with tools. The first message holds only the trigger and the rulebook's section titles; read \
 sections with get_rule.
-- Every tool call costs a tick of game time. A run allows at most 40 tool calls and 30 model requests.
+- Every tool call costs a tick of game time. A run allows at most {TOOL_CALLS} tool calls and \
+{MODEL_REQUESTS} model requests.
 - Calls are limited, so read each batch of results before you choose your next calls.
 - Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
 results you received; code rejects anything else and tells you why.
@@ -58,7 +57,7 @@ evidence_refs from received results.
 Finish with the final report:
 - status: resolved, escalated, closed_unfounded or no_action.
 - findings: each claim with the evidence_refs (alert, transaction, ticket or event ids) that support it.
-- actions: every action that took effect, as {action, target}, using executor action names; a ticket note is \
+- actions: every action that took effect, as {{action, target}}, using executor action names; a ticket note is \
 add_report_note and a closure close_report.
 - unavailable_sources: tools or services that failed.
 - verification: what you read after your last action and what it showed.
@@ -131,7 +130,7 @@ def agent(model: Model, settings: ModelSettings | None = None):
                     first_message(ctx.trigger),
                     deps=deps,
                     usage=usage,
-                    usage_limits=UsageLimits(request_limit=REQUEST_LIMIT - ctx.usage.model_requests),
+                    usage_limits=UsageLimits(request_limit=MODEL_REQUESTS - ctx.usage.model_requests),
                 )
             return GMReport(**result.output.model_dump())
         except UsageLimitExceeded:
@@ -231,8 +230,8 @@ class _Received(WrapperToolset[GMDeps]):
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[GMDeps], tool: ToolsetTool[GMDeps]
     ) -> Any:
-        if ctx.deps.tool_calls >= TOOL_CALL_LIMIT:
-            raise UsageLimitExceeded(f"The tool-call limit of {TOOL_CALL_LIMIT} is reached")
+        if ctx.deps.tool_calls >= TOOL_CALLS:
+            raise UsageLimitExceeded(f"The tool-call limit of {TOOL_CALLS} is reached")
         ctx.deps.tool_calls += 1
         result = await super().call_tool(name, tool_args, ctx, tool)
         ctx.deps.receive(name, result, ctx.run_step)
