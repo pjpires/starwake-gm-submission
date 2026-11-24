@@ -41,7 +41,7 @@ flowchart LR
 
 **Out:** real combat, research, map, web UI, real-time play, tests of agent behaviour (case runs cover it).
 
-**Optional:** a thin Streamlit viewer over the same runner, HTTP MCP transport, additional held-out variants and an automated judge-driven prompt improvement loop. A playable UI and player-management agents remain out of scope.
+**Optional:** a thin Streamlit viewer over the same runner, OpenTelemetry spans (see Observability), HTTP MCP transport, additional held-out variants and an automated judge-driven prompt improvement loop. A playable UI and player-management agents remain out of scope.
 
 ## 2. Simulator
 
@@ -224,7 +224,7 @@ Keep scenario and result schemas compatible across milestone tags where practica
 
 ### Observability
 
-Runs emit OpenTelemetry spans for model calls and tool calls (Pydantic AI's `Agent.instrument_all()`), plus executor actions and orchestrator phases, each tagged with `run_id`, `case`, `agent_version` and `tick`. The simulator adds span events for what changes during a run (clock advances, alerts, freeze expiries, blocked departures, cancelled transfers, injected faults, hold verdicts), referencing `event_id` or `tx_id`; background behaviour and warm-up stay only in the event log. Export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so a clean clone needs no backend; any OTLP viewer works locally, e.g. otel-tui. Spans support debugging and the demo; the run artifacts remain the record the grader and comparison read.
+Optional: the run files already hold each run's trace, messages and provenance, which is what the brief asks for. If built, runs emit OpenTelemetry spans for model calls and tool calls (Pydantic AI's `Agent.instrument_all()`), plus executor actions and orchestrator phases, each tagged with `run_id`, `case`, `agent_version` and `tick`. The simulator adds span events for what changes during a run (clock advances, alerts, freeze expiries, blocked departures, cancelled transfers, injected faults, hold verdicts), referencing `event_id` or `tx_id`; background behaviour and warm-up stay only in the event log. Export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so a clean clone needs no backend; any OTLP viewer works locally, e.g. otel-tui. Spans support debugging and the demo; the run artifacts remain the record the grader and comparison read.
 
 ## 6. Requirement-to-evidence mapping
 
