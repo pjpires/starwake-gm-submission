@@ -7,7 +7,8 @@
 - ring: on every tick where `(tick - start) % push_every == 0`, each account other than `target` sends `amount` to
   `target` over `travel` ticks. With `login_sync`, all accounts first log in together from `device`, each from its
   own signup IP. A frozen or suspended sender is refused and simply skips; the others keep pushing. A suspended
-  account no longer logs in.
+  account no longer logs in. Accounts in the optional `downtime_alts` join the ring once an interrupt's downtime
+  starts: from then on they log in from `device` and push like the others.
 
     abuse:
       exploit: {change: {id: CHG-2207, tick: 30, author: deploy-bot, set: {recall_cargo_multiplier: 2.0}},
@@ -88,13 +89,22 @@ def _validate_ring(world: World, entry: dict[str, Any]) -> None:
     if entry.get("login_sync") and "device" not in entry:
         raise ValueError("Ring device is required when login_sync is enabled")
     int(entry.get("start", 0))
+    for player_id in entry.get("downtime_alts", []):
+        world.player(player_id)
+        if player_id in account_ids:
+            raise ValueError("Ring downtime_alts must not be listed in accounts")
+    if entry.get("downtime_alts") and not world.scenario.interrupt:
+        raise ValueError("Ring downtime_alts need an interrupt")
 
 
 def _ring(world: World, entry: dict[str, Any]) -> None:
     start = int(entry.get("start", 0))
     if world.tick < start or (world.tick - start) % int(entry["push_every"]):
         return
-    accounts = [world.player(player_id) for player_id in entry["accounts"]]
+    members = list(entry["accounts"])
+    if world.downtime is not None and world.tick > world.downtime[0]:
+        members += entry.get("downtime_alts", [])
+    accounts = [world.player(player_id) for player_id in members]
     target = entry["target"]
     if entry.get("login_sync"):
         for member in accounts:

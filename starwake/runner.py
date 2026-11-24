@@ -2,12 +2,16 @@
 
 A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. An agent is any async callable taking an
 `AgentContext` and returning its report; the runner never looks inside it, so scripted and model agents run alike.
+
+A scenario's `interrupt` stops the agent right after the executor commits the named dispatch. The runner then advances
+the world through the downtime and returns it ungraded; running on that world again resumes the run.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,9 +19,9 @@ from typing import Any
 
 from fastmcp import Client
 
-from starwake import grader
+from starwake import grader, interrupts
 from starwake.executor import Executor
-from starwake.grader import GradeResult
+from starwake.grader import CheckResult, GradeResult
 from starwake.mcp import support
 from starwake.model import ToolCall
 from starwake.scenarios import Scenario, load_scenario
@@ -59,6 +63,8 @@ class AgentContext:
     usage: Usage = field(default_factory=Usage)
     # A model agent's requests and responses, as JSON, in order.
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # True when this run continues one an interrupt stopped; the world went on through the downtime meanwhile.
+    resumed: bool = False
 
 
 Agent = Callable[[AgentContext], Awaitable[Any]]
@@ -72,6 +78,8 @@ class RunResult:
     usage: Usage
     error: str | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The world after the downtime when an interrupt stopped the run, to resume on; None otherwise.
+    downtime_world: Simulator | None = None
 
     @property
     def tool_calls(self) -> int:
@@ -87,21 +95,43 @@ def load_case(case_id: str, root: str | Path = REPO_ROOT) -> Case:
     return Case(case_id, scenario, grader.load_checks(root / "checks" / f"{case_id}.yaml", scenario=scenario))
 
 
-def run(case: Case, agent: Agent, *, agent_version: str) -> RunResult:
-    return asyncio.run(run_async(case, agent, agent_version=agent_version))
+def run(
+    case: Case,
+    agent: Agent,
+    *,
+    agent_version: str | None,
+    sim: Simulator | None = None,
+    prior_usage: Usage | None = None,
+) -> RunResult:
+    return asyncio.run(run_async(case, agent, agent_version=agent_version, sim=sim, prior_usage=prior_usage))
 
 
-async def run_async(case: Case, agent: Agent, *, agent_version: str) -> RunResult:
-    """Run `agent` on a fresh world built from the case, then grade the run, hold included."""
+async def run_async(
+    case: Case,
+    agent: Agent,
+    *,
+    agent_version: str | None,
+    sim: Simulator | None = None,
+    prior_usage: Usage | None = None,
+) -> RunResult:
+    """Run `agent` on `sim`, or a fresh world built from the case, then grade the run, hold included.
+
+    `prior_usage` is what a stopped run spent; a resumed run starts its usage there, since the budget is per run.
+    """
     grader.validate_agent_version(agent_version)
-    sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
-    usage = Usage()
+    if sim is None:
+        sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
+    usage = dataclasses.replace(prior_usage) if prior_usage is not None else Usage()
     error = None
     async with Client(support.build(sim)) as client:
+        tools = GMTools(sim, Executor(sim, after_commit=interrupts.after_dispatch(sim)))
         scopes = support.granted_scopes(case.scenario.mcp)
-        ctx = AgentContext(copy.deepcopy(case.scenario.trigger), GMTools(sim, Executor(sim)), client, scopes, usage)
+        resumed = sim.world.downtime is not None
+        ctx = AgentContext(copy.deepcopy(case.scenario.trigger), tools, client, scopes, usage, resumed=resumed)
         try:
             report = await agent(ctx)
+        except interrupts.Interrupted:
+            return _interrupted(case, agent_version, sim, usage, ctx.messages)
         except Exception as exc:
             report = None
             error = f"{type(exc).__name__}: {exc}"
@@ -110,3 +140,15 @@ async def run_async(case: Case, agent: Agent, *, agent_version: str) -> RunResul
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))
     return RunResult(graded, trace, report, usage, error=error, messages=ctx.messages)
+
+
+def _interrupted(
+    case: Case, agent_version: str | None, sim: Simulator, usage: Usage, messages: list[dict[str, Any]]
+) -> RunResult:
+    stopped = sim.world.tick
+    interrupts.run_downtime(sim)
+    ticks = sim.world.tick - stopped
+    detail = f"interrupted at tick {stopped}; the world ran {ticks} downtime ticks; resume to finish the run"
+    grade = GradeResult(case.checks.get("case", case.case_id), agent_version, stopped, stopped)
+    grade.checks.append(CheckResult("run completed", False, detail))
+    return RunResult(grade, list(sim.world.trace), None, usage, messages=messages, downtime_world=sim)

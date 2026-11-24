@@ -492,3 +492,53 @@ def test_any_other_model_failure_goes_through_the_runners_crash_path(case: runne
 
     assert result.report is None
     assert result.error == "RuntimeError: provider down"
+
+
+# Interrupt and resume ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def interrupted(case: runner.Case) -> runner.Case:
+    """C01 stopped right after its first freeze dispatch."""
+    stopped = copy.deepcopy(case)
+    stopped.scenario.interrupt = {"at": "after_dispatch", "action": "freeze_trading", "downtime_ticks": 5}
+    return stopped
+
+
+def ten_account_reads(last: Any, info: AgentInfo) -> ModelResponse:
+    return ModelResponse(parts=[ToolCallPart("get_account", {"player": MAIN}) for _ in range(10)])
+
+
+@pytest.mark.parametrize(
+    ("then", "spent"),
+    [
+        (ten_account_reads, lambda usage: usage.tool_calls_budgeted == harness.TOOL_CALL_LIMIT),
+        (list_alerts(), lambda usage: usage.model_requests == harness.REQUEST_LIMIT),
+    ],
+    ids=["tool calls", "model requests"],
+)
+def test_a_resumed_run_stops_at_the_limits_both_parts_share(
+    interrupted: runner.Case, alert: str, then: Step, spent: Callable[[runner.Usage], bool]
+) -> None:
+    agent = harness.agent(FunctionModel(Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), then)))
+    stopped = runner.run(interrupted, agent, agent_version="v1")
+    assert (stopped.usage.model_requests, stopped.usage.tool_calls_budgeted) == (2, 2)
+
+    result = runner.run(interrupted, agent, agent_version="v1", sim=stopped.downtime_world, prior_usage=stopped.usage)
+
+    assert (result.report.status, result.report.escalation_reason) == ("escalated", "budget_exhausted")
+    assert spent(result.usage), result.usage
+    assert result.usage.tool_calls_budgeted == len(result.trace)
+
+
+def test_a_v1_run_that_dispatches_the_interrupt_action_stops_ungraded_with_its_usage(
+    interrupted: runner.Case, alert: str
+) -> None:
+    script = Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), list_alerts())
+
+    result = script.run(interrupted)
+
+    assert result.downtime_world is not None
+    assert [(check.name, check.passed) for check in result.grade.checks] == [("run completed", False)]
+    assert result.usage.model_requests == len(script.requests) == 2
+    assert result.messages

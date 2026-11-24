@@ -44,9 +44,20 @@ uv run gm run C01 --agent scripted              # no model: passes in 20 of the 
 uv run gm run C01 --agent v1 --repeat 3         # the v1 harness on OPENAI_MODEL, three runs
 ```
 
+A scripted run is a reference run of the target behaviour, so it is graded against every check, whatever its `since` tag; its run file says `checks_applied: all`. A model run applies the checks its version has, and records that version.
+
 Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the model and its settings, the scenario and check file hashes, the seed, a hash of the world at the start, and the run limits. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
 
 A model run refuses to start outside git or on a tree with uncommitted changes, untracked files included, since its run file could not say which code ran. `--allow-dirty` runs it anyway, for a run that is not a baseline; the run file then records the tree as dirty, or no code revision outside git.
+
+C09 stops the run inside its first suspension, as its `interrupt` section says. The runner advances the world through the downtime and saves it next to the run file, and `gm resume` continues the same agent in that world, then grades the run:
+
+```sh
+uv run gm run C09 --agent scripted   # prints: interrupted; continue with: gm resume <run id>
+uv run gm resume <run id>            # passes in 36 of the 40 tool calls, both parts counted
+```
+
+The resumed run file names the stopped run in `resumed_from` and keeps the inputs that run started from. `gm resume` refuses what `gm run` refuses, and code that differs from the stopped run's (another commit, or changes since); `--allow-dirty` resumes anyway and records the code as `resume_code_revision`. It always refuses another model or other model settings, since one run's usage and cost would mix two models.
 
 For `--agent v1`, set `OPENAI_API_KEY` in the environment, or copy `.env.example` to `.env` in the current directory and set it there. `OPENAI_MODEL` defaults to `gpt-5.6-luna`. Values set in the environment win over `.env`, and `gm` reads nothing else from `.env`.
 

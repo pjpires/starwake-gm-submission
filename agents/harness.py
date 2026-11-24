@@ -117,7 +117,8 @@ def agent(model: Model, settings: ModelSettings | None = None):
     """The v1 agent for the runner: an async callable taking an `AgentContext` and returning a `GMReport`."""
 
     async def run(ctx: AgentContext) -> GMReport:
-        deps = GMDeps(ctx.tools)
+        # A resumed run continues the stopped run's counts: the limits are per run.
+        deps = GMDeps(ctx.tools, tool_calls=ctx.usage.tool_calls_budgeted or 0)
         usage = RunUsage()
         with capture_run_messages() as messages:
             return await _run(ctx, deps, usage, messages)
@@ -130,7 +131,7 @@ def agent(model: Model, settings: ModelSettings | None = None):
                     first_message(ctx.trigger),
                     deps=deps,
                     usage=usage,
-                    usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
+                    usage_limits=UsageLimits(request_limit=REQUEST_LIMIT - ctx.usage.model_requests),
                 )
             return GMReport(**result.output.model_dump())
         except UsageLimitExceeded:

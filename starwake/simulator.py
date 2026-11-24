@@ -10,7 +10,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from starwake import abuse, alerts, behaviours, config_log, lifecycle, reports, transport
+from starwake import abuse, alerts, behaviours, config_log, interrupts, lifecycle, reports, transport
 from starwake.clock import SimClock
 from starwake.model import Account, FeatureFlags, Planet, Player, Rules, ToolCall, World
 from starwake.resources import Resources
@@ -70,6 +70,7 @@ def build_world(scenario: Scenario) -> World:
     abuse.validate(world)
     reports.validate(world)
     config_log.validate(world)
+    interrupts.validate(world)
     config_log.step(world)
     reports.step(world)
     return world
@@ -145,16 +146,20 @@ class Simulator:
         The scenario's `tools:` section fails calls without running `fn`:
         `fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (1-based, retryable);
         `unavailable: [<tool or service>]` fails every call to that tool or every `<service>.*` tool (not retryable).
+        An injected interrupt is traced and costs its tick like any call, then stops the run.
         """
         world = self.world
         tick = world.tick
         error = None
+        interrupted = None
         injected = self._injected_failure(tool)
         if injected is not None:
             result = injected
         else:
             try:
                 result = fn()
+            except interrupts.Interrupted as stop:
+                interrupted, result = stop, {"error": "interrupted"}
             except KeyError as missing:
                 result = {"error": str(missing).strip("'\"")}
             except Exception as failure:  # noqa: BLE001 - a failed call is still traced and still costs a tick
@@ -164,6 +169,8 @@ class Simulator:
         world.trace.append(ToolCall(len(world.trace) + 1, tick, tool, dict(args), result, error))
         self.advance(1)
         self.commit()
+        if interrupted is not None:
+            raise interrupted
         return result
 
     def _injected_failure(self, tool: str) -> dict[str, Any] | None:

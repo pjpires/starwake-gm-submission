@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from starwake import abuse, transport
+from starwake import abuse, interrupts, transport
 from starwake.executor import Executor
 from starwake.model import Freeze, Resources, World
 from starwake.scenarios import Scenario
@@ -146,6 +146,50 @@ def test_a_frozen_alt_resumes_pushing_once_the_freeze_expires() -> None:
     sim.world.player(ALTS[0]).freeze = Freeze(set_tick=6, expires_tick=15)
     sim.advance(3 * PUSH_EVERY)
     assert pushes(sim.world, ALTS[0]) == [6, 18, 24]
+
+
+NEW_ALT = "P-0416"
+
+
+def with_downtime_alt() -> dict[str, Any]:
+    ring = scenario().abuse["ring"]
+    return {
+        "players": [*scenario().players, player(NEW_ALT, "203.0.113.16", ["DV-16"])],
+        "abuse": {"ring": {**ring, "downtime_alts": [NEW_ALT]}},
+        "interrupt": {"at": "after_dispatch", "action": "suspend_player", "downtime_ticks": 4 * PUSH_EVERY},
+    }
+
+
+def ring_logins(world: World, player_id: str) -> list[int]:
+    return [e.tick for e in world.events if e.type == "login" and e.player_id == player_id and e.device_id == DEVICE]
+
+
+def test_a_downtime_alt_joins_the_ring_on_its_device_once_the_downtime_starts() -> None:
+    sim = run(PUSH_EVERY + 1, **with_downtime_alt())
+    interrupts.run_downtime(sim)
+
+    joined = [12, 18, 24, 30]
+    assert ring_logins(sim.world, NEW_ALT) == pushes(sim.world, NEW_ALT) == joined
+    assert pushes(sim.world, ALTS[0]) == [6, *joined]
+
+
+def test_a_downtime_alt_stays_out_of_the_ring_without_a_downtime() -> None:
+    world = run(5 * PUSH_EVERY, **with_downtime_alt()).world
+
+    assert ring_logins(world, NEW_ALT) == pushes(world, NEW_ALT) == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"interrupt": {"at": "before_dispatch", "action": "suspend_player", "downtime_ticks": 4}}, "Interrupt at"),
+        ({**with_downtime_alt(), "interrupt": {}}, "downtime_alts need an interrupt"),
+    ],
+    ids=["unknown-at", "alts-without-interrupt"],
+)
+def test_a_malformed_interrupt_or_downtime_alt_is_rejected(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        run(0, **overrides)
 
 
 def test_a_suspended_account_no_longer_logs_in() -> None:

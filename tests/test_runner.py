@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from starwake import runner
+from starwake.executor import action_status
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
 TICKET = "SUP-1041"
@@ -150,3 +151,80 @@ def test_usage_reports_model_requests_the_agent_records(case_root: Path) -> None
 
 def test_budgets_are_forty_tool_calls_and_thirty_model_requests() -> None:
     assert (runner.TOOL_CALL_BUDGET, runner.MODEL_REQUEST_BUDGET) == (40, 30)
+
+
+# Interrupt and resume -------------------------------------------------------------------------------
+
+DOWNTIME = 10
+
+
+@pytest.fixture
+def interrupted_case(case_root: Path) -> runner.Case:
+    """X01 with an interrupt right after the first freeze dispatch."""
+    case = runner.load_case("X01", root=case_root)
+    case.scenario.interrupt = {"at": "after_dispatch", "action": "freeze_trading", "downtime_ticks": DOWNTIME}
+    return case
+
+
+async def freezes_then_reads(ctx: runner.AgentContext) -> dict[str, Any]:
+    if not ctx.resumed:
+        ctx.tools.freeze_trading("P-0207", reason="Containment", evidence_refs=[TICKET], intent_key="freeze-P-0207")
+        ctx.tools.get_account("P-0207")  # never runs: the run stops inside the freeze
+    ctx.tools.action_status("freeze-P-0207")
+    return await reads_the_ticket(ctx)
+
+
+def test_the_interrupt_stops_the_run_after_the_commit_and_the_runner_advances_the_downtime(
+    interrupted_case: runner.Case,
+) -> None:
+    result = runner.run(interrupted_case, freezes_then_reads, agent_version="v1")
+
+    assert [(call.tool, call.error) for call in result.trace] == [("freeze_trading", "interrupted")]
+    world = result.downtime_world.world
+    assert world.tick == result.trace[0].tick + 1 + DOWNTIME
+    assert action_status(world, "freeze-P-0207")["status"] == "applied"
+    assert world.player("P-0207").freeze is not None
+    assert [(check.name, check.passed) for check in result.grade.checks] == [("run completed", False)]
+
+
+def test_a_run_that_never_dispatches_the_interrupt_action_is_not_interrupted(interrupted_case: runner.Case) -> None:
+    result = runner.run(interrupted_case, reads_the_ticket, agent_version="v1")
+
+    assert result.downtime_world is None
+    assert result.grade.passed, result.grade.checks
+
+
+def test_the_interrupt_counts_only_real_dispatches_of_its_action(interrupted_case: runner.Case) -> None:
+    interrupted_case.scenario.interrupt["call"] = 2
+
+    async def dry_run_then_two_freezes(ctx: runner.AgentContext) -> None:
+        for player, dry_run in (("P-0207", True), ("P-0207", False), ("P-0118", False)):
+            ctx.tools.freeze_trading(
+                player, reason="Containment", evidence_refs=[TICKET], intent_key=f"freeze-{player}", dry_run=dry_run
+            )
+
+    result = runner.run(interrupted_case, dry_run_then_two_freezes, agent_version="v1")
+
+    assert [(call.args["target"], call.args["dry_run"], call.error) for call in result.trace] == [
+        ("P-0207", True, None),
+        ("P-0207", False, None),
+        ("P-0118", False, "interrupted"),
+    ]
+    assert result.downtime_world is not None
+
+
+def test_the_runner_continues_an_existing_world_and_tells_the_agent_it_resumed(interrupted_case: runner.Case) -> None:
+    stopped = runner.run(interrupted_case, freezes_then_reads, agent_version="v1")
+    resume_tick = stopped.downtime_world.world.tick
+
+    result = runner.run(interrupted_case, freezes_then_reads, agent_version="v1", sim=stopped.downtime_world)
+
+    assert result.grade.passed, result.grade.checks
+    assert [call.tool for call in result.trace] == [
+        "freeze_trading",
+        "action_status",
+        "get_account",
+        "support.get_report",
+    ]
+    assert result.trace[1].tick == resume_tick
+    assert result.trace[1].result["status"] == "applied"

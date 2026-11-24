@@ -2,9 +2,13 @@
 
 Each run writes its own run file and prints one line; a total line follows. Runs of one invocation share a batch id,
 and each file records what the run started from (code revision, lock, model, case files, seed, start state, limits)
-so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`. A model agent reads
+so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`, graded against every
+check whatever its `since` tag. A model agent reads
 `OPENAI_API_KEY` and `OPENAI_MODEL` from the environment; `.env` in the current directory fills in whichever is not
 set.
+
+A run an interrupt stopped also saves the world the runner advanced through the downtime, next to its run file;
+`gm resume <run id>` continues the same agent in that world, then grades the run.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pydantic_ai.settings import ModelSettings
 from agents import harness
 from agents.versions import VERSIONS
 from starwake import provenance, runner
+from starwake.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
 MODEL_SETTINGS: dict[str, ModelSettings] = {"gpt-5.6-luna": OpenAIChatModelSettings(openai_reasoning_effort="none")}
@@ -62,18 +67,39 @@ def main(
         action="store_true",
         help="Run a model on uncommitted changes or outside git; not for baseline runs.",
     )
+    resume_command = commands.add_parser("resume", help="Continue an interrupted run in the world it left.")
+    resume_command.add_argument("run_id", help="The run file name without .json, as gm run printed it.")
+    resume_command.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Resume on uncommitted changes, outside git or on other code than the stopped run's; recorded.",
+    )
     args = parser.parse_args(argv)
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
+    sim = prior_usage = stopped_run = None
+    if args.command == "resume":
+        stopped = runs_dir / f"{args.run_id}.json"
+        if not stopped.is_file() or not stopped.with_suffix(".pkl").is_file():
+            print(f"No interrupted run {args.run_id} in {runs_dir}", file=sys.stderr)
+            return 2
+        stopped_run = json.loads(stopped.read_text(encoding="utf-8"))
+        args.case, args.agent = stopped_run["case"], stopped_run["agent_version"]
+        sim = Simulator.load(stopped.with_suffix(".pkl"), snapshot_path=None)
+        prior_usage = spent(stopped_run)
+
     settings: ModelSettings | None = None
     make_agent: Callable[[], runner.Agent]
+    checks_for: str | None  # the agent version whose checks apply; None applies every check
     if args.agent == "scripted":
         try:
-            scripted = importlib.import_module(f"agents.scripted.{args.case.lower()}").correct
+            module = importlib.import_module(f"agents.scripted.{args.case.lower()}")
         except ModuleNotFoundError:
             print(f"No scripted agent for {args.case}: agents/scripted/{args.case.lower()}.py", file=sys.stderr)
             return 2
-        make_agent, graded_as = (lambda: scripted), "v1"
+        # A scripted agent is a reference run of the target behaviour, so every check applies; since tags compare
+        # model versions.
+        make_agent, checks_for = (lambda: module.correct), None
         limits = {"tool_calls": runner.TOOL_CALL_BUDGET, "model_requests": runner.MODEL_REQUEST_BUDGET, "retries": None}
     else:
         if model is None:
@@ -82,7 +108,7 @@ def main(
             except MissingKey as missing:
                 print(missing, file=sys.stderr)
                 return 2
-        make_agent, graded_as = functools.partial(VERSIONS[args.agent], model, settings), args.agent
+        make_agent, checks_for = functools.partial(VERSIONS[args.agent], model, settings), args.agent
         limits = {
             "tool_calls": harness.TOOL_CALL_LIMIT,
             "model_requests": harness.REQUEST_LIMIT,
@@ -92,6 +118,28 @@ def main(
     case = runner.load_case(args.case, cases_root)
     inputs = run_inputs(case, cases_root, limits)
     revision = inputs["code_revision"]
+    if stopped_run is not None:
+        # A resumed run is the stopped run continued, so it keeps what that run started from.
+        inputs = {key: stopped_run[key] for key in inputs}
+        if revision != inputs["code_revision"]:
+            if not args.allow_dirty:
+                print(
+                    f"The code is not what run {args.run_id} started on (another commit, or changes since), so one "
+                    "run would mix two versions of the code. Restore that commit and tree, or pass --allow-dirty to "
+                    "resume anyway. Nothing was run.",
+                    file=sys.stderr,
+                )
+                return 2
+            inputs["resume_code_revision"] = revision
+        used = {"model": model.model_name if model is not None else None, "model_settings": plain(settings)}
+        if any(used[key] != stopped_run[key] for key in used):
+            print(
+                f"Run {args.run_id} used model {stopped_run['model']} with settings {stopped_run['model_settings']}, "
+                f"not {used['model']} with {used['model_settings']}; one run's usage and cost would mix two models. "
+                "Set OPENAI_MODEL to that model. Nothing was run.",
+                file=sys.stderr,
+            )
+            return 2
     if args.agent != "scripted" and not args.allow_dirty and (revision is None or revision["dirty"]):
         state = "is not a git checkout" if revision is None else "has uncommitted changes"
         print(
@@ -101,16 +149,36 @@ def main(
         )
         return 2
     batch_id = uuid.uuid4().hex
+    repeat = args.repeat if args.command == "run" else 1
     records = []
-    for index in range(1, args.repeat + 1):
-        result = runner.run(case, make_agent(), agent_version=graded_as)
-        batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": args.repeat}
+    for index in range(1, repeat + 1):
+        result = runner.run(case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage)
+        batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
         record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
+        if sim is not None:
+            record["resumed_from"] = args.run_id
         path = write_run_file(runs_dir, record)
         print_summary(record, path)
+        if result.downtime_world is not None:
+            result.downtime_world.save(path.with_suffix(".pkl"))
+            print(f"interrupted; continue with: gm resume {path.stem}")
         records.append(record)
     print_total(records)
     return 0 if all(record["verdict"] == "PASS" for record in records) else 1
+
+
+def spent(record: dict[str, Any]) -> runner.Usage:
+    """What a stopped run spent, from its run file, for its resumed run to start from."""
+    usage = runner.Usage(**{field.name: record["usage"][field.name] for field in dataclasses.fields(runner.Usage)})
+    if record["agent_version"] == "scripted":
+        # A scripted agent's count is the world's trace, which the resumed run keeps.
+        usage.tool_calls_budgeted = None
+    return usage
+
+
+def plain(settings: ModelSettings | None) -> Any:
+    """Model settings as a run file stores them, so a resume can compare its own."""
+    return json.loads(json.dumps(dict(settings) if settings else None, default=str))
 
 
 def at_least_one(text: str) -> int:
@@ -170,9 +238,9 @@ def run_record(
     return {
         "case": case,
         "agent_version": agent,
-        "graded_as": result.grade.agent_version,
+        "checks_applied": result.grade.agent_version or "all",
         "model": model.model_name if model is not None else None,
-        "model_settings": dict(settings) if settings else None,
+        "model_settings": plain(settings),
         **inputs,
         "verdict": "PASS" if result.grade.passed else "FAIL",
         "checks": [dataclasses.asdict(check) for check in result.grade.checks],

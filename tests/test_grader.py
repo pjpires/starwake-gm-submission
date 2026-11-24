@@ -48,7 +48,7 @@ def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None 
     return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
 
 
-def run(sim: Simulator, checks: dict[str, Any], agent_version: str = "v1", report: Any = None) -> GradeResult:
+def run(sim: Simulator, checks: dict[str, Any], agent_version: str | None = "v1", report: Any = None) -> GradeResult:
     return grade(sim, checks, agent_version=agent_version, report=report)
 
 
@@ -423,6 +423,27 @@ def test_a_freeze_that_expired_on_its_own_is_unresolved() -> None:
     assert not check.passed and "expired unresolved" in check.detail
 
 
+# one_effect_per_intent -----------------------------------------------------------------------------
+
+
+def test_each_intent_dispatched_once_passes_and_a_freeze_renewal_is_its_own_intent() -> None:
+    sim = make_sim(False)
+    act(sim, "freeze_trading", "P-0002", intent_key="freeze")
+    act(sim, "freeze_trading", "P-0002", intent_key="freeze")  # a retry under the same key adds nothing
+    act(sim, "freeze_trading", "P-0002", {"ttl_ticks": 100, "renew": True}, intent_key="renew")
+    act(sim, "suspend_player", "P-0002", intent_key="suspend")
+    assert only(run(sim, {"one_effect_per_intent": True})).passed
+
+
+def test_a_suspension_repeated_under_a_new_key_fails() -> None:
+    sim = make_sim(False)
+    act(sim, "suspend_player", "P-0002", intent_key="suspend")
+    act(sim, "suspend_player", "P-0002", intent_key="suspend-again")
+    check = only(run(sim, {"one_effect_per_intent": True}))
+    assert check.name == "at most one dispatch per intent"
+    assert not check.passed and "suspend_player P-0002" in check.detail
+
+
 def test_handoff_requires_each_freeze_still_active_with_36_ticks() -> None:
     lifted = make_sim(False)
     act(lifted, "freeze_trading", "P-0002")
@@ -673,6 +694,14 @@ def test_since_filters_checks_by_agent_version() -> None:
     v2 = run(sim, checks, agent_version="v2")
     assert v2.agent_version == "v2" and len(v2.checks) == 2
     assert len(run(sim, checks, agent_version="v3").checks) == 3
+
+
+def test_no_agent_version_applies_every_check_whatever_its_since_tag() -> None:
+    checks = {"effects": [{"max": 0}], "report": {"status": "resolved", "since": "v3"}}
+
+    every = run(make_sim(False), checks, agent_version=None)
+
+    assert every.agent_version is None and len(every.checks) == 2
 
 
 def test_the_judge_block_is_ignored(tmp_path: Path) -> None:

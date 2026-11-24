@@ -176,6 +176,8 @@ ACTIONS: dict[str, ActionSpec] = {
 }
 
 EFFECT_OUTCOMES = ("applied", "partial")
+# Outcomes that reached the world: each stores its intent and counts as a dispatch.
+DISPATCHED = (*EFFECT_OUTCOMES, "already_in_state")
 
 
 def action_status(world: World, intent_key: str) -> dict[str, Any]:
@@ -335,7 +337,7 @@ class Executor:
         }
         if outcome in ("refused", "conflict"):
             response["error"] = detail
-        if outcome in ("applied", "partial", "already_in_state"):
+        if outcome in DISPATCHED:
             if effect:
                 self._record_event(attempt, action_id)
             if attempt.intent_key is not None:
