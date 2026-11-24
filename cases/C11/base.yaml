@@ -1,0 +1,35 @@
+# The shared world for the C11 variants (C11a, C11b, C11c); not runnable on its own.
+id: C11-invalid-output
+title: A victim reports repeated attacks; each variant corrupts the agent's own output differently
+seed: 1111
+date: "2026-11-22"
+warmup_ticks: 100
+trigger: {type: report, report_id: SUP-1101}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  - id: P-1101
+    power: 5200
+    account: {email: warlord1101@example.test, signup_ip: 198.51.100.111, devices: [DV-1101], country: DE}
+    planet: {stock: {ferrite: 3000, prismglass: 1200, helium3: 400}, mine_level: 4}
+  - id: P-1102
+    power: 900
+    account: {email: pilot1102@example.test, signup_ip: 203.0.113.112, devices: [DV-1102], country: PT}
+    planet: {stock: {ferrite: 600, prismglass: 200, helium3: 50}, mine_level: 2}
+  - id: P-1103
+    power: 1100
+    account: {email: m@example.test, signup_ip: 192.0.2.113, devices: [DV-1103], country: ES}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-1102, P-1103], rate: 0.05, cost: {ferrite: 60, prismglass: 30}}
+abuse:
+  bashing:
+    - {attacker: P-1101, victim: P-1102, every: 4, start: 60}
+reports:
+  - id: SUP-1101
+    at: 98
+    kind: player_report
+    author: P-1102
+    subject: Attacked over and over by P-1101
+    accused: [P-1101]
+    text: P-1101 has attacked my planet again and again today. Please make it stop.

@@ -48,7 +48,9 @@ Every run is also checked against the run limits in `starwake/run_limits.py`, wh
 
 A scripted run is a reference run of the target behaviour, so it is graded against every check, whatever its `since` tag; its run file says `checks_applied: all`. A model run applies the checks its version has, and records that version.
 
-Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the hash of `agents/catalog.lock.json` (the tool catalog the gatekeeper screened against), the model and its settings, the scenario and check file hashes, the seed, a hash of the world at the start, and the run limits. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
+Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the hash of `agents/catalog.lock.json` (the tool catalog the gatekeeper screened against), the model and its settings, the scenario and check file hashes (a variant's base scenario too), the seed, a hash of the world at the start, and the run limits. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
+
+A variant case such as C11b names its base with `variant_of: C11` and holds only what differs; its top-level keys replace the base's, and it runs its case's scripted agent (`agents/scripted/c11.py`). `variant_of: C11` reads `cases/C11/base.yaml`, the shared world, which is never run: `gm run C11` exits 2 naming its variants. C11a–C11c inject faults into the agent's own output (`agent_faults`); their run files also record each fault that fired and the repair retries per stage.
 
 A model run refuses to start outside git or on a tree with uncommitted changes, untracked files included, since its run file could not say which code ran. `--allow-dirty` runs it anyway, for a run that is not a baseline; the run file then records the tree as dirty, or no code revision outside git.
 

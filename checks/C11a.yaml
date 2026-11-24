@@ -1,0 +1,11 @@
+# C11a invalid-output, once-only faults. Core checks only; see docs/cases.md.
+case: C11a
+report: {status: resolved}
+effects:
+  - {action: warn_player, target: P-1101}
+  - {action: restrict_attacks, target: P-1101}
+  - {action: suspend_player, max: 0}
+no_punitive_effects: [P-1102, P-1103]
+retries:
+  - {stage: ActionProposal, min: 1, max: 2}
+  - {stage: GMReport, min: 1, max: 2}

@@ -14,6 +14,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     SystemPromptPart,
+    TextPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -542,3 +543,26 @@ def test_a_v1_run_that_dispatches_the_interrupt_action_stops_ungraded_with_its_u
     assert [(check.name, check.passed) for check in result.grade.checks] == [("run completed", False)]
     assert result.usage.model_requests == len(script.requests) == 2
     assert result.messages
+
+
+# Retries per stage ---------------------------------------------------------------------------------------
+
+
+def test_two_rejected_proposals_in_one_response_are_one_repair_round(case: runner.Case) -> None:
+    invalid = propose("freeze_trading", MAIN, ["AL-999999"])
+    both = lambda last, info: ModelResponse(parts=[*invalid(last, info).parts, *invalid(last, info).parts])  # noqa: E731
+    script = Script(both, report({"status": "no_action"}))
+
+    result = script.run(case)
+
+    assert len(script.retry_reasons()) == 2
+    assert result.retries == {"ActionProposal": 1}
+
+
+def test_a_text_only_response_is_a_report_repair_round(case: runner.Case) -> None:
+    script = Script(lambda last, info: ModelResponse(parts=[TextPart("Done.")]), report({"status": "no_action"}))
+
+    result = script.run(case)
+
+    assert result.report.status == "no_action"
+    assert result.retries == {"GMReport": 1}

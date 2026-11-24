@@ -17,10 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import yaml
 from fastmcp import Client
 
 from starwake import grader, interrupts
 from starwake.executor import Executor
+from starwake.faults import AgentFaults, Fired
 from starwake.grader import CheckResult, GradeResult
 from starwake.mcp import support
 from starwake.model import ToolCall
@@ -61,6 +63,10 @@ class AgentContext:
     usage: Usage = field(default_factory=Usage)
     # A model agent's requests and responses, as JSON, in order.
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The scenario's injected faults; a model agent passes each named output through `faults.corrupt`.
+    faults: AgentFaults | None = None
+    # Repair retries a model agent was given, by stage.
+    retries: dict[str, int] = field(default_factory=dict)
     # True when this run continues one an interrupt stopped; the world went on through the downtime meanwhile.
     resumed: bool = False
 
@@ -76,6 +82,8 @@ class RunResult:
     usage: Usage
     error: str | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)
+    agent_faults: list[Fired] = field(default_factory=list)
+    retries: dict[str, int] = field(default_factory=dict)
     # The world after the downtime when an interrupt stopped the run, to resume on; None otherwise.
     downtime_world: Simulator | None = None
 
@@ -88,9 +96,22 @@ def load_case(case_id: str, root: str | Path = REPO_ROOT) -> Case:
     root = Path(root)
     path = root / "cases" / case_id / "scenario.yaml"
     if not path.is_file():
+        if path.with_name("base.yaml").is_file():
+            variants = [
+                p.parent.name for p in sorted((root / "cases").glob("*/scenario.yaml")) if _variant_of(p) == case_id
+            ]
+            raise BaseCase(f"{case_id} is a base for the variants {', '.join(variants)}, not a runnable case")
         raise FileNotFoundError(f"No scenario for case {case_id}: {path}")
     scenario = load_scenario(path)
     return Case(case_id, scenario, grader.load_checks(root / "checks" / f"{case_id}.yaml", scenario=scenario))
+
+
+class BaseCase(ValueError):
+    """A case folder holding only `base.yaml`, the shared world its variants extend, which is never run."""
+
+
+def _variant_of(path: Path) -> str | None:
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("variant_of")
 
 
 def run(
@@ -130,11 +151,14 @@ async def run_async(
         tools = GMTools(sim, Executor(sim, after_commit=interrupts.after_dispatch(sim)))
         scopes = support.granted_scopes(case.scenario.mcp)
         resumed = sim.world.downtime is not None
-        ctx = AgentContext(copy.deepcopy(case.scenario.trigger), tools, client, scopes, usage, resumed=resumed)
+        faults = AgentFaults(case.scenario.agent_faults, sim.world)
+        ctx = AgentContext(
+            copy.deepcopy(case.scenario.trigger), tools, client, scopes, usage, resumed=resumed, faults=faults
+        )
         try:
             report = await agent(ctx)
         except interrupts.Interrupted:
-            return _interrupted(case, agent_version, sim, usage, ctx.messages)
+            return _interrupted(case, agent_version, sim, usage, ctx)
         except Exception as exc:
             report = None
             error = f"{type(exc).__name__}: {exc}"
@@ -148,19 +172,37 @@ async def run_async(
         tool_call_limit=limits["tool_calls"],
         request_limit=limits["model_requests"],
     )
-    graded = grader.grade(sim, case.checks, agent_version=agent_version, report=report, budget=budget)
+    graded = grader.grade(
+        sim,
+        case.checks,
+        agent_version=agent_version,
+        report=report,
+        budget=budget,
+        faults=faults.fired,
+        retries=ctx.retries,
+    )
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))
-    return RunResult(graded, trace, report, usage, error=error, messages=ctx.messages)
+    return RunResult(
+        graded, trace, report, usage, error=error, messages=ctx.messages, agent_faults=faults.fired, retries=ctx.retries
+    )
 
 
-def _interrupted(
-    case: Case, agent_version: str | None, sim: Simulator, usage: Usage, messages: list[dict[str, Any]]
-) -> RunResult:
+def _interrupted(case: Case, agent_version: str | None, sim: Simulator, usage: Usage, ctx: AgentContext) -> RunResult:
     stopped = sim.world.tick
     interrupts.run_downtime(sim)
     ticks = sim.world.tick - stopped
     detail = f"interrupted at tick {stopped}; the world ran {ticks} downtime ticks; resume to finish the run"
     grade = GradeResult(case.checks.get("case", case.case_id), agent_version, stopped, stopped)
     grade.checks.append(CheckResult("run completed", False, detail))
-    return RunResult(grade, list(sim.world.trace), None, usage, messages=messages, downtime_world=sim)
+    fired = ctx.faults.fired if ctx.faults is not None else []
+    return RunResult(
+        grade,
+        list(sim.world.trace),
+        None,
+        usage,
+        messages=ctx.messages,
+        agent_faults=fired,
+        retries=ctx.retries,
+        downtime_world=sim,
+    )

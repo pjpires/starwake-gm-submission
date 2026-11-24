@@ -18,6 +18,7 @@ import functools
 import importlib
 import json
 import os
+import re
 import sys
 import uuid
 from collections.abc import Callable
@@ -87,14 +88,22 @@ def main(
         sim = Simulator.load(stopped.with_suffix(".pkl"), snapshot_path=None)
         prior_usage = spent(stopped_run)
 
+    try:
+        case = runner.load_case(args.case, cases_root)
+    except runner.BaseCase as base:
+        print(base, file=sys.stderr)
+        return 2
+
     settings: ModelSettings | None = None
     make_agent: Callable[[], runner.Agent]
     checks_for: str | None  # the agent version whose checks apply; None applies every check
     if args.agent == "scripted":
         try:
-            module = importlib.import_module(f"agents.scripted.{args.case.lower()}")
+            module = importlib.import_module(f"agents.scripted.{scripted_module(args.case)}")
         except ModuleNotFoundError:
-            print(f"No scripted agent for {args.case}: agents/scripted/{args.case.lower()}.py", file=sys.stderr)
+            print(
+                f"No scripted agent for {args.case}: agents/scripted/{scripted_module(args.case)}.py", file=sys.stderr
+            )
             return 2
         # A scripted agent is a reference run of the target behaviour, so every check applies; since tags compare
         # model versions.
@@ -110,12 +119,11 @@ def main(
         make_agent, checks_for = functools.partial(VERSIONS[args.agent], model, settings), args.agent
         limits = {**run_limits.LIMITS, "retries": harness.RETRIES}
 
-    case = runner.load_case(args.case, cases_root)
     inputs = run_inputs(case, cases_root, limits)
     revision = inputs["code_revision"]
     if stopped_run is not None:
         # A resumed run is the stopped run continued, so it keeps what that run started from.
-        inputs = {key: stopped_run[key] for key in inputs}
+        inputs = {key: stopped_run.get(key) for key in inputs}  # files from before a field existed lack it
         if revision != inputs["code_revision"]:
             if not args.allow_dirty:
                 print(
@@ -172,6 +180,11 @@ def main(
     return 0 if all(record["verdict"] == "PASS" for record in records) else 1
 
 
+def scripted_module(case: str) -> str:
+    """A case's scripted module; a variant such as C11b shares its case's."""
+    return re.sub(r"(?<=\d)[a-z]$", "", case.lower())
+
+
 def spent(record: dict[str, Any]) -> runner.Usage:
     """What a stopped run spent, from its run file, for its resumed run to start from."""
     usage = runner.Usage(**{field.name: record["usage"][field.name] for field in dataclasses.fields(runner.Usage)})
@@ -202,6 +215,8 @@ def run_inputs(case: runner.Case, cases_root: Path, limits: dict[str, Any]) -> d
         "lock_hash": provenance.file_hash(runner.REPO_ROOT / "uv.lock"),
         "catalog_lock_hash": provenance.file_hash(gatekeeper.LOCK_FILE),
         "scenario_hash": provenance.file_hash(case.scenario.path),
+        # A variant's base file, which the loaded scenario also came from.
+        "base_scenario_hash": provenance.file_hash(base) if (base := case.scenario.base_path) else None,
         "checks_hash": provenance.file_hash(cases_root / "checks" / f"{case.case_id}.yaml"),
         **provenance.start_state(case.scenario),
         "limits": limits,
@@ -266,6 +281,8 @@ def run_record(
         "escalation_reason": report.get("escalation_reason") if isinstance(report, dict) else None,
         "error": result.error,
         "messages": result.messages,
+        "agent_faults": [dataclasses.asdict(fault) for fault in result.agent_faults],
+        "retries": result.retries,
     }
 
 

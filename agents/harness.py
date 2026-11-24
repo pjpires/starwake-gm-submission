@@ -6,6 +6,7 @@ and when the model keeps getting either wrong, or a run limit is hit, code write
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -13,8 +14,17 @@ from typing import TYPE_CHECKING, Any
 from pydantic_ai import Agent, ModelRetry, RunContext, capture_run_messages
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
-from pydantic_ai.models import Model
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    RetryFeedbackPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.toolsets import CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
@@ -30,9 +40,12 @@ from starwake.tools import GMTools, load_rulebook
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
     from starwake.runner import AgentContext
 
+# Repairs in a row per stage: a tool's count resets after a successful call, the final report's never does.
 RETRIES = {"output": 2, "tools": 2}
 # Ticket writes on the support server, by the executor action each dispatches.
 TICKET_WRITES = {"add_note": ("add_report_note", "text"), "close_report": ("close_report", "resolution")}
+# The validated output stage each tool call belongs to; the final report's output tools are the GMReport stage.
+STAGE_TOOLS = {"propose_action": "ActionProposal"}
 
 SYSTEM_PROMPT = f"""\
 You are the game master of Starwake, a space-strategy game. A case opens with the trigger in the first message. \
@@ -123,10 +136,11 @@ def agent(model: Model, settings: ModelSettings | None = None):
             return await _run(ctx, deps, usage, messages)
 
     async def _run(ctx: AgentContext, deps: GMDeps, usage: RunUsage, messages: list[ModelMessage]) -> GMReport:
+        staged = _Staged(model, ctx)
         try:
             # One call at a time, in the order the model asked, so the simulator never runs two calls at once.
             with ToolManager.parallel_execution_mode("sequential"):
-                result = await _build(model, settings, ctx).run(
+                result = await _build(staged, settings, ctx).run(
                     first_message(ctx.trigger),
                     deps=deps,
                     usage=usage,
@@ -148,6 +162,8 @@ def agent(model: Model, settings: ModelSettings | None = None):
             ctx.usage.output_tokens += usage.output_tokens
             ctx.usage.tool_calls_budgeted = deps.tool_calls
             ctx.messages.extend(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
+            for stage, count in repair_rounds(messages, staged.output_tools).items():
+                ctx.retries[stage] = ctx.retries.get(stage, 0) + count
 
     return run
 
@@ -217,6 +233,57 @@ def propose_action(ctx: RunContext[GMDeps], proposal: ActionProposal) -> dict[st
         )
     except TypeError as bad:
         raise ModelRetry(f"Invalid params for {proposal.action}: {bad}") from bad
+
+
+def repair_rounds(messages: list[ModelMessage], output_tools: set[str]) -> dict[str, int]:
+    """Repair prompts by stage: one per stage per request, as Pydantic AI charges a step's failed calls once.
+
+    Output feedback that answers no tool call (a text-only or unusable response) is a GMReport repair.
+    """
+    rounds: dict[str, int] = {}
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        stages = {
+            _stage(part.tool_name, output_tools)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.outcome == "retried"
+        }
+        if any(isinstance(part, RetryFeedbackPart) for part in message.parts):
+            stages.add("GMReport")
+        for stage in stages - {None}:
+            rounds[stage] = rounds.get(stage, 0) + 1
+    return rounds
+
+
+def _stage(tool: str, output_tools: set[str]) -> str | None:
+    return "GMReport" if tool in output_tools else STAGE_TOOLS.get(tool)
+
+
+@dataclass(init=False)
+class _Staged(WrapperModel):
+    """Passes each stage's output through the run's injected faults, and keeps the output tool names."""
+
+    def __init__(self, wrapped: Model, ctx: AgentContext) -> None:
+        super().__init__(wrapped)
+        self.ctx = ctx
+        self.output_tools: set[str] = set()
+
+    async def request(
+        self, messages: list[ModelMessage], model_settings: ModelSettings | None, params: ModelRequestParameters
+    ) -> ModelResponse:
+        self.output_tools |= {tool.name for tool in params.output_tools}
+        response = await super().request(messages, model_settings, params)
+        faults = self.ctx.faults
+        if faults is None:
+            return response
+        parts = []
+        for part in response.parts:
+            if isinstance(part, ToolCallPart) and (named := _stage(part.tool_name, self.output_tools)):
+                with contextlib.suppress(ValueError):  # the model's own malformed args stay as sent
+                    part = replace(part, args=faults.corrupt(named, part.args_as_dict()))
+            parts.append(part)
+        return replace(response, parts=parts)
 
 
 @dataclass
