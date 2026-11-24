@@ -374,13 +374,27 @@ def _last_effect(deps: GMDeps) -> AuditEntry:
 
 READS_FOR = {
     "player": "get_account, ledger_flows, search_events or observe naming that player",
-    "rollback_transfer": "get_transaction on that transfer, or ledger_flows on either of its players",
+    "rollback_transfer": "get_transaction on that transfer or its reversal, or ledger_flows on either of its players "
+    "with a window that includes the transfer",
     "add_report_note": "get_report on that report",
     "close_report": "get_report on that report",
     "disable_feature_flag": "get_flag",
     "enable_feature_flag": "get_flag",
-    "rollback_config_change": "list_config_changes",
+    "rollback_config_change": "list_config_changes returning that change_id",
 }
+
+
+# The executor's own record, which is not a read of the world, never verifies these.
+WORLD_READ_ONLY = {"rollback_transfer", "rollback_config_change"}
+
+
+def _transfer_ids(tool: str, result: Any) -> set[Any]:
+    """The transfer ids a read holds, from its transfer fields only: a get_transaction row and its `reverses`."""
+    if not isinstance(result, dict) or "error" in result:
+        return set()
+    if tool == "get_transaction":
+        return {result.get("tx_id"), result.get("reverses")}
+    return {row.get("tx_id") for c in result.get("counterparts", []) for row in c.get("transfers", [])}
 
 
 def _reads(call: ToolCall, last: AuditEntry, deps: GMDeps) -> bool:
@@ -388,20 +402,22 @@ def _reads(call: ToolCall, last: AuditEntry, deps: GMDeps) -> bool:
     if call.tick <= last.tick:
         return False
     args, target = call.args, last.target
-    if call.tool == "action_status":
+    if call.tool == "action_status" and last.action not in WORLD_READ_ONLY:
         status = call.result.get("status") if isinstance(call.result, dict) else None
         return args.get("intent_key") == last.intent_key and status in EFFECT_OUTCOMES
     if last.action == "rollback_transfer":
         row = deps.tools.world.ledger.get(target)
-        return (call.tool == "get_transaction" and args.get("tx_id") == target) or (
-            call.tool == "ledger_flows" and args.get("player") in (row.from_player, row.to_player)
+        return (
+            call.tool in ("get_transaction", "ledger_flows")
+            and (call.tool == "get_transaction" or args.get("player") in (row.from_player, row.to_player))
+            and target in _transfer_ids(call.tool, call.result)
         )
     if last.action in ("add_report_note", "close_report"):
         return call.tool == "support.get_report" and args.get("report_id") == target
     if last.action.endswith("_feature_flag"):
         return call.tool == "get_flag" and args.get("name") in (None, target)
     if last.action == "rollback_config_change":
-        return call.tool == "list_config_changes"
+        return call.tool == "list_config_changes" and target in _evidence(call.tool, call.result)
     return (
         (call.tool in ("get_account", "ledger_flows") and args.get("player") == target)
         or (call.tool == "search_events" and target in (args.get("player"), args.get("target")))

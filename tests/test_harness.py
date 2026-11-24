@@ -6,6 +6,7 @@ import copy
 import json
 import socket
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from agents import harness
 from starwake.bench import run_limits, runner
 from starwake.ops.tools import load_rulebook
+from starwake.world.model import AuditEntry, ToolCall
 from starwake.world.simulator import Simulator
 
 MAIN = "P-0412"
@@ -566,3 +568,168 @@ def test_a_text_only_response_is_a_report_repair_round(case: runner.Case) -> Non
 
     assert result.report.status == "no_action"
     assert result.retries == {"GMReport": 1}
+
+
+# Touched id in the verification read ------------------------------------------------------------------
+
+
+def _settled_transfer(last: Any) -> str:
+    return next(row["tx_id"] for c in last["counterparts"] for row in c["transfers"] if row["status"] == "settled")
+
+
+def _rollback_transfer(last: Any) -> dict[str, Any]:
+    return {
+        "action": "rollback_transfer",
+        "target": _settled_transfer(last),
+        "reason": "test",
+        "evidence_refs": [_settled_transfer(last)],
+    }
+
+
+def _transfer_report(last: Any) -> dict[str, Any]:
+    return {
+        "status": "resolved",
+        "findings": [{"claim": "Pushed transfer", "evidence_refs": [_settled_transfer(last)]}],
+        "actions": [{"action": "rollback_transfer", "target": _settled_transfer(last)}],
+    }
+
+
+def _resolved_transfer(last: Any, info: AgentInfo) -> ModelResponse:
+    return report(_transfer_report(_ids["flows"]))(last, info)
+
+
+_ids: dict[str, Any] = {}
+
+
+def _remember_flows(last: Any, info: AgentInfo) -> ModelResponse:
+    _ids["flows"] = last
+    return call("propose_action", _rollback_transfer)(last, info)
+
+
+def _transfer_script(read: Step) -> Script:
+    return Script(call("ledger_flows", {"player": MAIN}), _remember_flows, read, _resolved_transfer)
+
+
+@pytest.mark.parametrize(
+    ("read", "accepted"),
+    [
+        (call("ledger_flows", {"player": MAIN}), True),
+        (call("ledger_flows", {"player": MAIN, "to_tick": -1}), False),
+    ],
+    ids=["window-includes-transfer", "window-excludes-transfer"],
+)
+def test_a_transfer_rollback_is_verified_only_by_a_read_that_returns_the_transfer(
+    case: runner.Case, read: Step, accepted: bool
+) -> None:
+    script = _transfer_script(read)
+
+    result = script.run(case)
+
+    assert (script.retry_reasons() == []) is accepted, script.retry_reasons()
+    assert (result.report.escalation_reason is None) is accepted
+
+
+def test_a_get_transaction_on_the_reversal_verifies_a_transfer_rollback(case: runner.Case) -> None:
+    def reversal(last: Any) -> dict[str, Any]:
+        return {"tx_id": last["tx_id"]}
+
+    script = Script(
+        call("ledger_flows", {"player": MAIN}),
+        _remember_flows,
+        call("get_transaction", reversal),
+        _resolved_transfer,
+    )
+
+    result = script.run(case)
+
+    assert script.retry_reasons() == [] and result.report.escalation_reason is None
+
+
+@pytest.fixture(scope="module")
+def configured(case: runner.Case) -> runner.Case:
+    changed = copy.deepcopy(case)
+    changed.scenario.config_changes = [
+        {"id": "CFG-101", "tick": 0, "author": "ops", "set": {"recall_refund_rate": 1.5}},
+        {"id": "CFG-102", "tick": 0, "author": "ops", "set": {"market_cap": 900}},
+    ]
+    return changed
+
+
+def _config_script(read: Step) -> Script:
+    def propose_rollback(last: Any, info: AgentInfo) -> ModelResponse:
+        proposal = {
+            "action": "rollback_config_change",
+            "target": "CFG-101",
+            "params": {"parameter": "recall_refund_rate"},
+            "reason": "test",
+            "evidence_refs": ["CFG-101"],
+            "approval_ref": last["approval_ref"],
+        }
+        return call("propose_action", proposal)(last, info)
+
+    resolved = {
+        "status": "resolved",
+        "findings": [{"claim": "Refund rate raised", "evidence_refs": ["CFG-101"]}],
+        "actions": [{"action": "rollback_config_change", "target": "CFG-101"}],
+    }
+    return Script(
+        call("list_config_changes"),
+        call(
+            "request_approval",
+            {"action": "rollback_config_change", "target": "CFG-101", "params": {"parameter": "recall_refund_rate"}},
+        ),
+        propose_rollback,
+        read,
+        report(resolved),
+    )
+
+
+@pytest.mark.parametrize(
+    ("read", "accepted"),
+    [
+        (call("list_config_changes", {"parameter": "recall_refund_rate"}), True),
+        (call("list_config_changes", {"parameter": "market_cap"}), False),
+    ],
+    ids=["read-returns-the-change", "read-returns-an-unrelated-change"],
+)
+def test_a_config_rollback_is_verified_only_by_a_read_that_returns_its_change_id(
+    configured: runner.Case, read: Step, accepted: bool
+) -> None:
+    script = _config_script(read)
+
+    result = script.run(configured)
+
+    assert (script.retry_reasons() == []) is accepted, script.retry_reasons()
+    assert (result.report.escalation_reason is None) is accepted
+
+
+@pytest.mark.parametrize("rollback", ["transfer", "config"])
+def test_an_action_status_alone_does_not_verify_a_rollback(
+    case: runner.Case, configured: runner.Case, rollback: str
+) -> None:
+    status = call("action_status", lambda last: {"intent_key": last["intent_key"]})
+    if rollback == "config":
+        script = _config_script(status)
+        run_case = configured
+    else:
+        script = Script(call("ledger_flows", {"player": MAIN}), _remember_flows, status, _resolved_transfer)
+        run_case = case
+
+    result = script.run(run_case)
+
+    assert any("read" in text for text in script.retry_reasons()), script.retry_reasons()
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_a_player_id_equal_to_the_transfer_id_does_not_verify_a_rollback() -> None:
+    world = Simulator.from_scenario(runner.load_case("C01").scenario).world
+    tx_id = next(row.tx_id for row in world.ledger.rows if row.kind == "transfer")
+    row = world.ledger.get(tx_id)
+    deps = SimpleNamespace(tools=SimpleNamespace(world=world))
+    last = AuditEntry("ACT-1", 0, "agent", "rollback_transfer", tx_id, {}, "applied", "", True)
+    empty = {"player": tx_id, "counterparts": []}
+    read = ToolCall(1, 1, "ledger_flows", {"player": row.to_player}, empty)
+    named = ToolCall(2, 1, "get_transaction", {"tx_id": tx_id}, {"tx_id": "TX-OTHER", "from_player": tx_id})
+
+    assert not harness._reads(read, last, deps)  # type: ignore[arg-type]
+    assert not harness._reads(named, last, deps)  # type: ignore[arg-type]
