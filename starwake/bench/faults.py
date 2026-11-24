@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from starwake.model import World
+    from starwake.world.model import World
 
 STAGES = ("ActionProposal", "GMReport")
 KINDS = ("malformed", "invented_ref")

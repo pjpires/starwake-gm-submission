@@ -12,11 +12,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from starwake import lifecycle, transport
-from starwake.model import Approval, AuditEntry, Intent, Report, World, canonical_hash
+from starwake.world import lifecycle, transport
+from starwake.world.model import Approval, AuditEntry, Intent, Report, World, canonical_hash
 
 if TYPE_CHECKING:
-    from starwake.simulator import Simulator
+    from starwake.world.simulator import Simulator
 
 Effect = Callable[[World, str, dict[str, Any], str], dict[str, Any]]
 

@@ -32,13 +32,13 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
 from agents.gatekeeper import Gatekeeper, withheld
-from starwake.executor import ACTIONS, EFFECT_OUTCOMES
-from starwake.model import AuditEntry, ToolCall, canonical_hash
-from starwake.run_limits import MODEL_REQUESTS, TOOL_CALLS
-from starwake.tools import GMTools, load_rulebook
+from starwake.bench.run_limits import MODEL_REQUESTS, TOOL_CALLS
+from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
+from starwake.ops.tools import GMTools, load_rulebook
+from starwake.world.model import AuditEntry, ToolCall, canonical_hash
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 # Repairs in a row per stage: a tool's count resets after a successful call, the final report's never does.
 RETRIES = {"output": 2, "tools": 2}

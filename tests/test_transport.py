@@ -7,11 +7,11 @@ from typing import Any
 
 import pytest
 
-from starwake import config_log, transport
-from starwake.ledger import LedgerRow
-from starwake.model import RESOURCES, Freeze, Mission, Resources, World
-from starwake.scenarios import load_scenario
-from starwake.simulator import Simulator, build_world
+from starwake.world import config_log, transport
+from starwake.world.ledger import LedgerRow
+from starwake.world.model import RESOURCES, Freeze, Mission, Resources, World
+from starwake.world.scenarios import load_scenario
+from starwake.world.simulator import Simulator, build_world
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
 CARGO = Resources(100, 50, 10)

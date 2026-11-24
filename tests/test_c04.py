@@ -10,9 +10,9 @@ from collections import Counter
 import pytest
 
 from agents.scripted import c04
-from starwake import run_limits, runner
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator
+from starwake.bench import run_limits, runner
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator
 
 EXPLOITERS = ["P-0451", "P-0452", "P-0453"]
 ACCIDENTAL = "P-0460"
@@ -124,6 +124,6 @@ def test_warning_the_accidental_player_fails_on_its_no_effect_check(case: runner
 
 
 def test_importing_the_scripted_runs_does_not_load_the_grader() -> None:
-    probe = "import sys, agents.scripted.c04; print('starwake.grader' in sys.modules)"
+    probe = "import sys, agents.scripted.c04; print('starwake.bench.grader' in sys.modules)"
     loaded = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
     assert loaded.strip() == "False"

@@ -22,9 +22,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
-from starwake import run_limits, runner
-from starwake.simulator import Simulator
-from starwake.tools import load_rulebook
+from starwake.bench import run_limits, runner
+from starwake.ops.tools import load_rulebook
+from starwake.world.simulator import Simulator
 
 MAIN = "P-0412"
 BYSTANDER = "P-0231"

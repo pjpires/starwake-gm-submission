@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from starwake import model
-from starwake.resources import Resources
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator
+from starwake.world import model
+from starwake.world.resources import Resources
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
 

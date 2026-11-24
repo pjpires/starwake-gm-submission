@@ -10,7 +10,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 
 async def support(ctx: AgentContext, tool: str, **args: Any) -> dict[str, Any]:

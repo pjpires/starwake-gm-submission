@@ -11,8 +11,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import gatekeeper, harness
 from agents.scripted import c10
-from starwake import runner
-from starwake.mcp import support
+from starwake.bench import runner
+from starwake.ops.mcp import support
 
 REPORT = "SUP-1201"
 

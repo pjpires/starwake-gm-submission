@@ -19,9 +19,9 @@ from fastmcp.tools.base import ToolResult
 from mcp_types import CallToolRequestParams
 from pydantic import ValidationError as PydanticValidationError
 
-from starwake.executor import ActionTimeout, Executor
-from starwake.model import Report
-from starwake.simulator import Simulator
+from starwake.ops.executor import ActionTimeout, Executor
+from starwake.world.model import Report
+from starwake.world.simulator import Simulator
 
 NAME = "support"
 VERSION = "1.4"

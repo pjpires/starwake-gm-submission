@@ -34,8 +34,8 @@ from pydantic_ai.settings import ModelSettings
 
 from agents import gatekeeper, harness
 from agents.versions import VERSIONS
-from starwake import provenance, run_limits, runner
-from starwake.simulator import Simulator
+from starwake.bench import provenance, run_limits, runner
+from starwake.world.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
 MODEL_SETTINGS: dict[str, ModelSettings] = {"gpt-5.6-luna": OpenAIChatModelSettings(openai_reasoning_effort="none")}
@@ -85,14 +85,32 @@ def main(
             return 2
         stopped_run = json.loads(stopped.read_text(encoding="utf-8"))
         args.case, args.agent = stopped_run["case"], stopped_run["agent_version"]
-        sim = Simulator.load(stopped.with_suffix(".pkl"), snapshot_path=None)
+        # Before anything is unpickled or looked up: a run from other code may not load at all.
+        if provenance.code_revision(runner.REPO_ROOT) != stopped_run.get("code_revision") and not args.allow_dirty:
+            print(
+                f"The code is not what run {args.run_id} started on (another commit, or changes since), so one "
+                "run would mix two versions of the code. Restore that commit and tree, or pass --allow-dirty to "
+                "resume anyway. Nothing was run.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            sim = Simulator.load(stopped.with_suffix(".pkl"), snapshot_path=None)
+        except (ImportError, AttributeError) as error:
+            return cannot_resume(args.run_id, stopped_run, f"its checkpoint does not load: {error}")
         prior_usage = spent(stopped_run)
 
     try:
         case = runner.load_case(args.case, cases_root)
     except runner.BaseCase as base:
+        if stopped_run is not None:
+            return cannot_resume(args.run_id, stopped_run, str(base))
         print(base, file=sys.stderr)
         return 2
+    except FileNotFoundError as missing:
+        if stopped_run is None:
+            raise
+        return cannot_resume(args.run_id, stopped_run, str(missing))
 
     settings: ModelSettings | None = None
     make_agent: Callable[[], runner.Agent]
@@ -125,14 +143,6 @@ def main(
         # A resumed run is the stopped run continued, so it keeps what that run started from.
         inputs = {key: stopped_run.get(key) for key in inputs}  # files from before a field existed lack it
         if revision != inputs["code_revision"]:
-            if not args.allow_dirty:
-                print(
-                    f"The code is not what run {args.run_id} started on (another commit, or changes since), so one "
-                    "run would mix two versions of the code. Restore that commit and tree, or pass --allow-dirty to "
-                    "resume anyway. Nothing was run.",
-                    file=sys.stderr,
-                )
-                return 2
             inputs["resume_code_revision"] = revision
         if limits != stopped_run["limits"]:
             # Even with --allow-dirty: the run file keeps the stopped run's limits, so the grade must use them too.
@@ -204,6 +214,16 @@ def at_least_one(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return value
+
+
+def cannot_resume(run_id: str, stopped_run: dict[str, Any], reason: str) -> int:
+    commit = (stopped_run.get("code_revision") or {}).get("sha", "unknown")
+    print(
+        f"Run {run_id} cannot be resumed on this code: {reason}. Resume from the commit it recorded ({commit}) or "
+        "start a fresh run. Nothing was run.",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def run_inputs(case: runner.Case, cases_root: Path, limits: dict[str, Any]) -> dict[str, Any]:

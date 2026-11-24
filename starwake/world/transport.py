@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from starwake.model import LedgerRow, Mission, Resources, World
+from starwake.world.model import LedgerRow, Mission, Resources, World
 
 RECALL_FLAG = "fleet_recall_v2"
 RECALL_MULTIPLIER = "recall_cargo_multiplier"

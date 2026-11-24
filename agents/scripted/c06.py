@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> dict[str, Any]:

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from agents.scripted import support
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> dict[str, Any]:

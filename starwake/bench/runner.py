@@ -20,18 +20,20 @@ from typing import Any
 import yaml
 from fastmcp import Client
 
-from starwake import grader, interrupts
-from starwake.executor import Executor
-from starwake.faults import AgentFaults, Fired
-from starwake.grader import CheckResult, GradeResult
-from starwake.mcp import support
-from starwake.model import ToolCall
-from starwake.run_limits import LIMITS
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.bench import grader
+from starwake.bench.faults import AgentFaults, Fired
+from starwake.bench.grader import CheckResult, GradeResult
+from starwake.bench.run_limits import LIMITS
+from starwake.ops import interrupts as ops_interrupts
+from starwake.ops.executor import Executor
+from starwake.ops.mcp import support
+from starwake.ops.tools import GMTools
+from starwake.world import interrupts
+from starwake.world.model import ToolCall
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass
@@ -143,12 +145,13 @@ async def run_async(
     `limits` are the `tool_calls` and `model_requests` the agent ran under, for the grader's `budget` check.
     """
     grader.validate_agent_version(agent_version)
+    ops_interrupts.validate_action(case.scenario)
     if sim is None:
         sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
     usage = dataclasses.replace(prior_usage) if prior_usage is not None else Usage()
     error = None
     async with Client(support.build(sim)) as client:
-        tools = GMTools(sim, Executor(sim, after_commit=interrupts.after_dispatch(sim)))
+        tools = GMTools(sim, Executor(sim, after_commit=ops_interrupts.after_dispatch(sim)))
         scopes = support.granted_scopes(case.scenario.mcp)
         resumed = sim.world.downtime is not None
         faults = AgentFaults(case.scenario.agent_faults, sim.world)

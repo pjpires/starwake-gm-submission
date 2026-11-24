@@ -1,6 +1,6 @@
 """Simulated time and calendar boundaries."""
 
-from starwake.clock import TICK_MINUTES, TICKS_PER_DAY, SimClock
+from starwake.world.clock import TICK_MINUTES, TICKS_PER_DAY, SimClock
 
 
 def test_one_tick_is_ten_minutes() -> None:

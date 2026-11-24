@@ -42,9 +42,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from starwake import transport
-from starwake.clock import TICKS_PER_DAY
-from starwake.model import Resources, World
+from starwake.world import transport
+from starwake.world.clock import TICKS_PER_DAY
+from starwake.world.model import Resources, World
 
 DEFAULT_TRAVEL = 3
 

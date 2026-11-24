@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from starwake import abuse
-from starwake.model import ConfigChange, World
+from starwake.world import abuse
+from starwake.world.model import ConfigChange, World
 
 
 def _specs(world: World) -> list[dict[str, Any]]:

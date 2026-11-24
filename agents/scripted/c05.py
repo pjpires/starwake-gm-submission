@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from agents.scripted import support, with_approval
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 ACCOUNT_READS = 3  # two timeouts, then the read that answers
 SHORT_TTL = 24  # under the 36 ticks an escalation must hand off, yet outlasting the run and its hold

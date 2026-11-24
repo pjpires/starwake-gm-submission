@@ -7,10 +7,10 @@ import socket
 import pytest
 
 from agents.scripted import c07
-from starwake import run_limits, runner
-from starwake.executor import Executor
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.bench import run_limits, runner
+from starwake.ops.executor import Executor
+from starwake.ops.tools import GMTools
+from starwake.world.simulator import Simulator
 
 MAIN = "P-0412"
 NEW_ALT = "P-0416"

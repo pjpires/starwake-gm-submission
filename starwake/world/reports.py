@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from starwake.model import Report, World
+from starwake.world.model import Report, World
 
 
 def validate(world: World) -> None:

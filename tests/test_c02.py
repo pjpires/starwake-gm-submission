@@ -10,11 +10,11 @@ import pytest
 from fastmcp import Client
 
 from agents.scripted import c02
-from starwake import run_limits, runner
-from starwake.executor import Executor
-from starwake.mcp import support
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.bench import run_limits, runner
+from starwake.ops.executor import Executor
+from starwake.ops.mcp import support
+from starwake.ops.tools import GMTools
+from starwake.world.simulator import Simulator
 
 ACCUSED = "P-0118"
 HOUSEHOLD = "P-0119"

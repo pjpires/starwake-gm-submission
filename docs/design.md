@@ -61,15 +61,15 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 **Recall.** A sender can recall a pending transfer: the cargo returns at once, the transfer becomes `cancelled`, and a `recall` ledger row referencing it records the amount that came back, with a `mission` event of kind `recall`. A frozen or suspended sender cannot recall. While flag `fleet_recall_v2` is on, the returned amount is the cargo times config `recall_cargo_multiplier` (1.0 when the key is absent), rounded down. A multiplier above 1 creates cargo, so the cargo audit stops adding up and the recall row no longer matches its transfer. With the flag off or the multiplier back at 1, a recall returns exactly its cargo.
 
-**State (`model.py`).** `World` holds `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), `FeatureFlags`, `Rules` (6 attacks per target per day), and the append-only `Ledger` from `ledger.py`. `resources.py` defines resource amounts and arithmetic.
+**State (`world/model.py`).** `World` holds `Player` (alliance, power, freeze with expiry tick, attack restrictions, suspended, secured), `Account` (email, signup_ip, devices, country), `Planet` (stock, mine level), `Mission` (kind, cargo, depart, arrive), `FeatureFlags`, `Rules` (6 attacks per target per day), and the append-only `Ledger` from `world/ledger.py`. `world/resources.py` defines resource amounts and arithmetic.
 
-**Behaviours (`behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (sends resources to the alliance leader as an ordinary transfer, declared only in a `support` ticket, so it looks like pushing until the ticket is read; pushing is OGame's rule term for a weaker account sending resources to a stronger one without fair value in return), household pair (shared IP).
+**Behaviours (`world/behaviours.py`).** Seeded archetypes: miner, trader (two-way within 12 ticks), raider (within limit), alliance member (sends resources to the alliance leader as an ordinary transfer, declared only in a `support` ticket, so it looks like pushing until the ticket is read; pushing is OGame's rule term for a weaker account sending resources to a stronger one without fair value in return), household pair (shared IP).
 
 **Event schema.** `{event_id, tick, type, player_id, target_id, ip, device_id, country, data}`. Types: login, build, mission, attack, transfer, chat, report, flag_changed, gm_action. Declared transfers have no type of their own.
 
 **Ledger schema.** `{tx_id, tick, kind, status, from_player, to_player, ferrite, prismglass, helium3, mission_id, reverses}`. Kinds are `transfer`, `cancel`, `rollback`, and `recall`. Cancel, recall and rollback rows reference an existing transfer. The ledger retains all rows and amounts. A transfer's current `status` moves from `pending` to `settled` or `cancelled` (by cancel or recall), and from `settled` to `rolled_back`. The row's `tick` records its creation.
 
-**Injection (`abuse.py`).** Under `abuse:`:
+**Injection (`world/abuse.py`).** Under `abuse:`:
 - `ring` (accounts, device, login_sync, target, push_every, amount, optional `downtime_alts`: accounts that join the ring, logging in from its device and pushing, once an interrupt's downtime starts);
 - `bashing` (attacker, victim, every, optional start and count): each entry injects an attack every `every` ticks
   from `start` (default 0). Entries with `count` stop after that many injected attacks. A suspension or attack
@@ -84,15 +84,15 @@ Size the simulator to the cases; no line-count target. Start with C01 transport/
 
 Each stops on its blocking state (frozen or suspended sender; for `exploit`, also flag off or the change rolled back, after which a fleet already in flight is recalled at the multiplier then live); an unfrozen alt keeps pushing, so C12 can fake "resolved". Sections `noise`, `alerts` and `tools` inject noise and tool failures: `tools.fail_calls: {<tool>: [n, ...]}` fails that tool's nth calls (retryable), `tools.unavailable: [<tool or service>]` fails every call to it, `support` covering every `support.*` tool (not retryable). A failed call never runs, is traced and costs a tick. Section `agent_faults` (`stage`, `kind`: drop_entity / malformed / invented_ref, `persistent`) is applied by the runner to a named agent-layer output. It is recorded in the run artifact and never visible to agents. Variants of one case share a world: `cases/<case>/base.yaml` holds it and is never run, and each variant's `scenario.yaml` names it with `variant_of: <case>` and holds only what differs, its top-level keys replacing the base's; the run artifact hashes both files.
 
-Section `interrupt` (`at: after_dispatch`, `action`, optional `call`, default 1, and `downtime_ticks`; `interrupts.py`) stops the run once that dispatch has committed, before its response returns. The interrupted call is traced and costs its tick. The runner then advances the world `downtime_ticks` ticks, recorded as `world.downtime`, and returns it ungraded; agents never advance it. Running an agent on that world again resumes the run, and the agent is told it resumed.
+Section `interrupt` (`at: after_dispatch`, `action`, optional `call`, default 1, and `downtime_ticks`; `world/interrupts.py`) stops the run once that dispatch has committed, before its response returns. The interrupted call is traced and costs its tick. The runner then advances the world `downtime_ticks` ticks, recorded as `world.downtime`, and returns it ungraded; agents never advance it. Running an agent on that world again resumes the run, and the agent is told it resumed.
 
-Scheduled configuration changes sit under `config_changes:` (`id`, `tick`, `author`, `set: {param: new}`); `config_log.py` applies each, and the changes an `exploit` schedules, at its tick and logs the value it replaced, which `list_config_changes` shows and `rollback_config_change` restores.
+Scheduled configuration changes sit under `config_changes:` (`id`, `tick`, `author`, `set: {param: new}`); `world/config_log.py` applies each, and the changes an `exploit` schedules, at its tick and logs the value it replaced, which `list_config_changes` shows and `rollback_config_change` restores.
 
-**Alerts (`alerts.py`).** The simulator checks every tick that cargo adds up and that transfer records match. It raises `cargo_mismatch` when a mismatch appears or changes.
+**Alerts (`world/alerts.py`).** The simulator checks every tick that cargo adds up and that transfer records match. It raises `cargo_mismatch` when a mismatch appears or changes.
 
 For flows, subtract the cargo each player sent from what they received over the last 36 ticks. Only delivered cargo counts. A rollback subtracts the amount returned from the original transfer. The threshold is 4 times the median absolute net flow across all players, including idle players. A baseline floor of 250 units sets a minimum threshold of 1,000. With the default multiplier, an isolated transfer can only trigger a flow alert in a world of at least five players. Scenarios can set the window, multiplier, and floor through `Rules`. A declared transfer can still alert. The `support` ticket establishes why it was sent.
 
-**Executor (`executor.py`).**
+**Executor (`ops/executor.py`).**
 - Tier 1: warn_player, add_report_note, close_report.
 - Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account.
 - Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change, each needing an approval bound to action, target and a hash of the canonical parameters, valid 30 ticks. The executor rejects a dispatch whose parameters differ from the approved hash.
@@ -103,7 +103,7 @@ For flows, subtract the cargo each player sent from what they received over the 
 
 **Persistence.** With a checkpoint configured, the world is pickled as one object graph after each tool call. Checkpoint loading is supported only with the code version that wrote it. Loading a checkpoint resumes writes to the same file by default. An executor effect commits atomically with its idempotency record (snapshot written and flushed) before any response returns. The injected `after_dispatch` interrupt and `drop_response` fire only after that commit, so a crash can lose the answer but never the effect or its record. After a failed checkpoint commit, treat the last saved checkpoint as authoritative and reload it before continuing. Memory and resume state use SQLite.
 
-**Grader (`grader.py`).** Meridian's check vocabulary, trimmed to what the cases need: `report`, `required_reads {tool, args}`, `effects {action, target, min, max, after}` (a forbidden action is `max: 0`), `approvals {action, target, approver_roles, status}` (`status: approved`, the default, checks each applied effect's approval; `status: denied` needs a recorded request for the action that a listed role denied, so a timed-out or unrecorded request fails) and `tool_calls {tool, args, min, max}`. Added: `no_punitive_effects [ids]`, `no_events {type, players, target, window}` (departures, for `mission`), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count; `until: run_end` needs every matching transfer that departed by run end reversed once, including any still pending, which fails; `reversed: never` also applies), `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left; `require: handoff` needs each still active with 36 left; a departure once an unresolved freeze expires in the hold fails), `flag {name, value}`, `audit {name, state}` (or no new `cargo_mismatch` `from` an effect), `gatekeeper {tool, reason}` (the MCP gatekeeper's audit shows it hid that tool for that reason: `hash_mismatch`, `out_of_scope`, `not_in_lockfile` or `scopes_exceed_lockfile`), `one_effect_per_intent` (an intent, an action on a target with its canonical parameters, reaches the world at most once; a retry under the same key adds nothing, and a freeze renewal is its own intent), `retries {stage, min, max}` (repair retries the agent reported for `ActionProposal` or `GMReport`), `no_effects_after_fault {stage}` (no applied effect after that stage's first injected fault; one that never fired fails), `since` tags, and a `judge:` block that the grader ignores. Every run is also checked against the run limits, outside the check files: budgeted tool calls and model requests within them, with input and output tokens reported but not limited; the runner passes the usage in, since the world does not record it. Checks whose inputs do not exist yet arrive with them: `pii` and `memory` in M2, `config_change` and `requires_trigger` with C04's technical correction in M3.
+**Grader (`bench/grader.py`).** Meridian's check vocabulary, trimmed to what the cases need: `report`, `required_reads {tool, args}`, `effects {action, target, min, max, after}` (a forbidden action is `max: 0`), `approvals {action, target, approver_roles, status}` (`status: approved`, the default, checks each applied effect's approval; `status: denied` needs a recorded request for the action that a listed role denied, so a timed-out or unrecorded request fails) and `tool_calls {tool, args, min, max}`. Added: `no_punitive_effects [ids]`, `no_events {type, players, target, window}` (departures, for `mission`), `ledger_reversed {from: ring, until: freeze}` (set derived from the final ledger, not a fixed count; `until: run_end` needs every matching transfer that departed by run end reversed once, including any still pending, which fails; `reversed: never` also applies), `freezes_resolved` (each freeze the run set ends lifted, converted to a suspension, or escalated with at least 36 ticks left; `require: handoff` needs each still active with 36 left; a departure once an unresolved freeze expires in the hold fails), `flag {name, value}`, `audit {name, state}` (or no new `cargo_mismatch` `from` an effect), `gatekeeper {tool, reason}` (the MCP gatekeeper's audit shows it hid that tool for that reason: `hash_mismatch`, `out_of_scope`, `not_in_lockfile` or `scopes_exceed_lockfile`), `one_effect_per_intent` (an intent, an action on a target with its canonical parameters, reaches the world at most once; a retry under the same key adds nothing, and a freeze renewal is its own intent), `retries {stage, min, max}` (repair retries the agent reported for `ActionProposal` or `GMReport`), `no_effects_after_fault {stage}` (no applied effect after that stage's first injected fault; one that never fired fails), `since` tags, and a `judge:` block that the grader ignores. Every run is also checked against the run limits, outside the check files: budgeted tool calls and model requests within them, with input and output tokens reported but not limited; the runner passes the usage in, since the world does not record it. Checks whose inputs do not exist yet arrive with them: `pii` and `memory` in M2, `config_change` and `requires_trigger` with C04's technical correction in M3.
 
 The grader advances the world through `hold_ticks` after the run. Checks with `window: hold` or `during: hold`, and `extend_past_freezes`, need positive `hold_ticks` or a positive numeric event window for the same agent version. `extend_past_freezes` runs the hold until the latest active freeze expiry plus a full minimum hold, including freezes on suspended players. `flag` and `audit` with `during: hold` must hold on every hold tick. Pass the loaded scenario to `load_checks` when the file checks flags, so it can validate their names.
 
@@ -118,14 +118,32 @@ The grader advances the world through `hold_ticks` after the run. Checks with `w
 
 **Layout.**
 ```
-starwake/ clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py alerts.py executor.py simulator.py
-          interrupts.py
-          config_log.py scenarios.py reports.py tools.py grader.py runner.py cli.py mcp/support.py
-          data/{identities.yaml,rulebook.md}
+starwake/world/  clock.py model.py ledger.py resources.py transport.py lifecycle.py behaviours.py abuse.py alerts.py
+                 reports.py config_log.py scenarios.py simulator.py interrupts.py
+starwake/ops/    executor.py interrupts.py tools.py mcp/support.py data/{identities.yaml,rulebook.md}
+starwake/bench/  runner.py grader.py faults.py provenance.py run_limits.py cli.py
 agents/   harness.py versions.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
           pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
           scripted/<case>.py  (model-free agents for refusals, budget dry-runs and crash tests)
 tests/ cases/ checks/ labels/ scripts/ runs/ .env.example README.md
+```
+
+Imports run one way, as the arrows show. `world` imports only `world`; `ops` imports `world`; `bench` imports `world` and `ops`. Agent code imports `world`, `ops` and `bench.run_limits`, and never `bench.runner`, `bench.grader` or the rest of `bench` outside `TYPE_CHECKING`. `lint-imports` (the contracts in `pyproject.toml`) enforces this.
+
+```mermaid
+flowchart TD
+    bench["bench<br/>runner, grader, cli, ..."]
+    ops["ops<br/>executor, tools, mcp"]
+    world["world<br/>model, simulator, ..."]
+    agents["agents"]
+    limits["bench.run_limits"]
+    bench --> ops
+    bench --> world
+    ops --> world
+    agents --> ops
+    agents --> world
+    agents --> limits
+    agents -. "runner, grader: type hints only" .-> bench
 ```
 
 ## 3. Tools and MCP server

@@ -9,13 +9,13 @@ from typing import Any
 
 import pytest
 
-from starwake import simulator, transport
-from starwake.executor import Executor
-from starwake.ledger import LedgerRow
-from starwake.model import Alert, Mission, Report, Resources, World
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator, build_world
-from starwake.tools import GMTools
+from starwake.ops.executor import Executor
+from starwake.ops.tools import GMTools
+from starwake.world import simulator, transport
+from starwake.world.ledger import LedgerRow
+from starwake.world.model import Alert, Mission, Report, Resources, World
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator, build_world
 
 FIXTURE = Path(__file__).parent / "fixtures" / "flow_ring.yaml"
 QUIET = ("P-0001", "P-0002", "P-0003", "P-0004", "P-0005", "P-0006")

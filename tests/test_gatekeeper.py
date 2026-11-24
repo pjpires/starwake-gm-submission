@@ -19,10 +19,10 @@ from pydantic_ai.tools import ToolDefinition
 
 from agents import gatekeeper, harness
 from agents.contracts import GMReport
-from starwake import runner
-from starwake.mcp import support
-from starwake.model import World
-from starwake.simulator import Simulator
+from starwake.bench import runner
+from starwake.ops.mcp import support
+from starwake.world.model import World
+from starwake.world.simulator import Simulator
 
 TICKET = "SUP-1041"
 NEEDED = {"search_reports", "get_report", "add_note", "close_report"}

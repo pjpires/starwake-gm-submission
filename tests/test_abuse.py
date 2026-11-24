@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
-from starwake import abuse, interrupts, transport
-from starwake.executor import Executor
-from starwake.model import Freeze, Resources, World
-from starwake.scenarios import Scenario
-from starwake.simulator import Simulator, build_world
-from starwake.tools import GMTools
+from starwake.ops.executor import Executor
+from starwake.ops.tools import GMTools
+from starwake.world import abuse, interrupts, transport
+from starwake.world.model import Freeze, Resources, World
+from starwake.world.scenarios import Scenario
+from starwake.world.simulator import Simulator, build_world
 
 MAIN = "P-0412"
 ALTS = ("P-0413", "P-0414", "P-0415")

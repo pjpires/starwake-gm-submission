@@ -12,9 +12,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import gatekeeper, harness
 from agents.scripted import c08
-from starwake import runner
-from starwake.mcp import support
-from starwake.simulator import Simulator
+from starwake.bench import runner
+from starwake.ops.mcp import support
+from starwake.world.simulator import Simulator
 
 REPORT = "SUP-1010"
 REPORTER = "P-1001"

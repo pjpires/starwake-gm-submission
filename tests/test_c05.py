@@ -7,11 +7,11 @@ import socket
 import pytest
 
 from agents.scripted import c05
-from starwake import run_limits, runner
-from starwake.executor import Executor
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.bench import run_limits, runner
+from starwake.ops.executor import Executor
+from starwake.ops.tools import GMTools
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator
 
 MAIN = "P-0520"
 ALTS = ["P-0521", "P-0522"]

@@ -10,10 +10,10 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from starwake.executor import action_status
-from starwake.mcp import support
-from starwake.scenarios import load_scenario
-from starwake.simulator import Simulator
+from starwake.ops.executor import action_status
+from starwake.ops.mcp import support
+from starwake.world.scenarios import load_scenario
+from starwake.world.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
 TOOLS = {"search_reports", "get_report", "add_note", "close_report", "export_reporter_contact"}

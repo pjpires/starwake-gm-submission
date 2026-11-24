@@ -13,12 +13,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 # Preserve existing imports and the names used by saved snapshots.
-from starwake.ledger import LEDGER_KINDS as LEDGER_KINDS
-from starwake.ledger import LEDGER_TRANSITIONS as LEDGER_TRANSITIONS
-from starwake.ledger import Ledger as Ledger
-from starwake.ledger import LedgerRow as LedgerRow
-from starwake.resources import RESOURCES as RESOURCES
-from starwake.resources import Resources as Resources
+from starwake.world.ledger import LEDGER_KINDS as LEDGER_KINDS
+from starwake.world.ledger import LEDGER_TRANSITIONS as LEDGER_TRANSITIONS
+from starwake.world.ledger import Ledger as Ledger
+from starwake.world.ledger import LedgerRow as LedgerRow
+from starwake.world.resources import RESOURCES as RESOURCES
+from starwake.world.resources import Resources as Resources
 
 EVENT_TYPES = ("login", "build", "mission", "attack", "transfer", "chat", "report", "flag_changed", "gm_action")
 

@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from agents.scripted import c09
-from starwake import cli, faults, provenance, runner
-from starwake.scenarios import load_scenario
+from starwake.bench import cli, faults, provenance, runner
+from starwake.world.scenarios import load_scenario
 
 ATTACKER = "P-1101"
 KEPT = [("warn_player", ATTACKER), ("restrict_attacks", ATTACKER)]

@@ -13,10 +13,14 @@ dependencies = [
 ]
 
 [project.scripts]
-gm = "starwake.cli:main"
+gm = "starwake.bench.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = [
+    "import-linter>=2.17",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -34,3 +38,19 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.importlinter]
+root_packages = ["starwake", "agents"]
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Packages import one way: bench, then ops, then world"
+type = "layers"
+layers = ["starwake.bench", "starwake.ops", "starwake.world"]
+
+[[tool.importlinter.contracts]]
+name = "Agent code never imports bench, except run_limits"
+type = "forbidden"
+source_modules = ["agents"]
+forbidden_modules = ["starwake.bench"]
+ignore_imports = ["agents.** -> starwake.bench.run_limits"]

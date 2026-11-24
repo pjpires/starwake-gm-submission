@@ -14,7 +14,7 @@ from agents.gatekeeper import call_support
 from agents.scripted import support
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> GMReport:

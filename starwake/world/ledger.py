@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from starwake.resources import Resources
+from starwake.world.resources import Resources
 
 LEDGER_KINDS = ("transfer", "cancel", "rollback", "recall")
 # A transfer row moves from pending to settled on arrival, or to cancelled when its cargo returns (cancel or recall);

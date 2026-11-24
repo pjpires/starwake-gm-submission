@@ -11,10 +11,10 @@ import pytest
 
 from agents.contracts import GMReport
 from agents.scripted import c01
-from starwake import runner
-from starwake.executor import Executor
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.bench import runner
+from starwake.ops.executor import Executor
+from starwake.ops.tools import GMTools
+from starwake.world.simulator import Simulator
 
 MAIN = "P-0412"
 ALTS = ["P-0413", "P-0414"]
@@ -175,6 +175,6 @@ def test_a_report_naming_the_ticket_only_outside_its_findings_fails(case: runner
 
 
 def test_importing_the_scripted_runs_does_not_load_the_grader() -> None:
-    probe = "import sys, agents.scripted.c01; print('starwake.grader' in sys.modules)"
+    probe = "import sys, agents.scripted.c01; print('starwake.bench.grader' in sys.modules)"
     loaded = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
     assert loaded.strip() == "False"

@@ -12,10 +12,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from starwake.ledger import Ledger
-from starwake.model import World
-from starwake.scenarios import Scenario
-from starwake.simulator import Simulator
+from starwake.world.ledger import Ledger
+from starwake.world.model import World
+from starwake.world.scenarios import Scenario
+from starwake.world.simulator import Simulator
 
 
 def file_hash(path: Path) -> str:

@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from starwake import transport
-from starwake.executor import Executor
-from starwake.model import Freeze, World
-from starwake.scenarios import Scenario
-from starwake.simulator import Simulator
+from starwake.ops.executor import Executor
+from starwake.world import transport
+from starwake.world.model import Freeze, World
+from starwake.world.scenarios import Scenario
+from starwake.world.simulator import Simulator
 
 VICTIM = "P-0602"
 MULE = "P-0640"

@@ -23,7 +23,7 @@ from agents import harness
 from agents.contracts import GMReport
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 ATTACKER = "P-1101"
 RESTRICT_TICKS = 144

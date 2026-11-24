@@ -6,9 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from starwake.resources import Resources
-from starwake.scenarios import load_scenario
-from starwake.simulator import Simulator
+from starwake.world.resources import Resources
+from starwake.world.scenarios import load_scenario
+from starwake.world.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
 
@@ -74,7 +74,7 @@ def test_golden_pickle_after_a_tick_keeps_hashes_in_a_new_process(tmp_path: Path
     sim.advance(50)
     script = (
         "import sys\n"
-        "from starwake.simulator import Simulator\n"
+        "from starwake.world.simulator import Simulator\n"
         "sim = Simulator.load(sys.argv[1])\n"
         "print(sim.world.event_log_hash(), sim.world.ledger_hash())\n"
         "sim.advance(50)\n"

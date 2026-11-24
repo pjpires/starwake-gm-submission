@@ -12,10 +12,10 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from agents.scripted import support, with_approval
-from starwake.clock import TICKS_PER_DAY
+from starwake.world.clock import TICKS_PER_DAY
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 RESTRICT_TICKS = TICKS_PER_DAY
 OBSERVE_TICKS = 8

@@ -11,11 +11,11 @@ from typing import Any
 
 import pytest
 
-from starwake import transport
-from starwake.executor import ACTIONS, ActionTimeout, Executor, action_status
-from starwake.model import ConfigChange, Report, Resources
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator, build_world
+from starwake.ops.executor import ACTIONS, ActionTimeout, Executor, action_status
+from starwake.world import transport
+from starwake.world.model import ConfigChange, Report, Resources
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator, build_world
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
 CARGO = Resources(100, 50, 10)
@@ -349,7 +349,7 @@ CRASH_SCRIPT = """
 import os, sys
 sys.path.insert(0, sys.argv[2])
 from tests.test_executor import make_sim, WHY
-from starwake.executor import Executor
+from starwake.ops.executor import Executor
 sim = make_sim(sys.argv[1])
 Executor(sim, after_commit=lambda: os._exit(1)).execute(
     "freeze_trading", "P-0001", {"ttl_ticks": 40}, intent_key="crash-1", **WHY

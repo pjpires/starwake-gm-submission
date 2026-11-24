@@ -4,8 +4,8 @@ import dataclasses
 
 import pytest
 
-from starwake.ledger import Ledger, LedgerRow
-from starwake.resources import Resources
+from starwake.world.ledger import Ledger, LedgerRow
+from starwake.world.resources import Resources
 
 
 def test_ledger_rows_match_the_schema_and_the_ledger_is_append_only() -> None:

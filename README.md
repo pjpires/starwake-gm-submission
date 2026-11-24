@@ -2,7 +2,7 @@
 
 Starwake GM (Game Master) is an AI project for Starwake, a simulated multiplayer space strategy game. It investigates reports and alerts, acts within its permissions, and verifies the outcome in the simulator.
 
-`starwake/` contains the game world and its interfaces (tools, MCP server, grader). `agents/` handles model reasoning and guards.
+`starwake/` holds three packages: `world/` (the simulated game), `ops/` (what agents act through: executor, tools, MCP server) and `bench/` (runner, grader, CLI). `agents/` handles model reasoning and guards.
 
 ## Development
 
@@ -23,7 +23,7 @@ The simulator loads a seeded world from YAML and runs its warm-up. Each 10-minut
 
 ```sh
 uv run --locked python - <<'PY'
-from starwake.simulator import Simulator
+from starwake.world.simulator import Simulator
 
 sim = Simulator.from_scenario("tests/fixtures/core.yaml")
 sim.call("probe", {}, lambda: None)
@@ -44,7 +44,7 @@ uv run gm run C01 --agent scripted              # no model: passes in 20 of the 
 uv run gm run C01 --agent v1 --repeat 3         # the v1 harness on OPENAI_MODEL, three runs
 ```
 
-Every run is also checked against the run limits in `starwake/run_limits.py`, whatever its check file: tool calls counted against the budget, including any the harness refused before they reached the world, and model requests. Input and output tokens are reported, with no limit.
+Every run is also checked against the run limits in `starwake/bench/run_limits.py`, whatever its check file: tool calls counted against the budget, including any the harness refused before they reached the world, and model requests. Input and output tokens are reported, with no limit.
 
 A scripted run is a reference run of the target behaviour, so it is graded against every check, whatever its `since` tag; its run file says `checks_applied: all`. A model run applies the checks its version has, and records that version.
 
@@ -71,11 +71,11 @@ Parts of the simulator and agents adapt the course's code, mostly its [Meridian 
 
 | Module | Adapted from | What was kept |
 |---|---|---|
-| `starwake/clock.py` | `meridian/clock.py` | Tick-to-timestamp clock anchored on the scenario date. |
-| `starwake/scenarios.py` | `meridian/scenarios.py` | YAML scenario dataclass loaded with `id` renamed to `scenario_id`. |
-| `starwake/simulator.py` | `meridian/simulator.py`, `meridian/tools.py` | Warm-up before the agent starts; one traced tool call advances the clock one tick; `fail_calls` and `unavailable` tool failures. |
-| `starwake/executor.py` | `meridian/actions.py`, `meridian/simulator.py` (`request_approval`) | Audited executor with idempotency keys, `ActionTimeout` for dropped responses, and a scenario-driven simulated approver. |
-| `starwake/tools.py` | `meridian/tools.py` | One method per agent tool, each run as a traced, tick-costing call; filtered lists with `truncated`; executor timeouts returned as errors. |
-| `starwake/mcp/support.py` | `meridian/mcp_servers/_base.py`, `meridian/mcp_servers/tickets.py` | FastMCP server whose tools each run as one traced simulator call; tool descriptions overridable from the scenario; a scope per tool, with `scope_error`'s `insufficient_scope` refusal for credentials that do not grant it. |
-| `starwake/grader.py` | `meridian/evaluate.py` | Check file keyed by check type; `required_reads`, effect counts, `approvals` and `tool_calls` from the trace and audit; recovery held over ticks the grader advances after the run. |
+| `starwake/world/clock.py` | `meridian/clock.py` | Tick-to-timestamp clock anchored on the scenario date. |
+| `starwake/world/scenarios.py` | `meridian/scenarios.py` | YAML scenario dataclass loaded with `id` renamed to `scenario_id`. |
+| `starwake/world/simulator.py` | `meridian/simulator.py`, `meridian/tools.py` | Warm-up before the agent starts; one traced tool call advances the clock one tick; `fail_calls` and `unavailable` tool failures. |
+| `starwake/ops/executor.py` | `meridian/actions.py`, `meridian/simulator.py` (`request_approval`) | Audited executor with idempotency keys, `ActionTimeout` for dropped responses, and a scenario-driven simulated approver. |
+| `starwake/ops/tools.py` | `meridian/tools.py` | One method per agent tool, each run as a traced, tick-costing call; filtered lists with `truncated`; executor timeouts returned as errors. |
+| `starwake/ops/mcp/support.py` | `meridian/mcp_servers/_base.py`, `meridian/mcp_servers/tickets.py` | FastMCP server whose tools each run as one traced simulator call; tool descriptions overridable from the scenario; a scope per tool, with `scope_error`'s `insufficient_scope` refusal for credentials that do not grant it. |
+| `starwake/bench/grader.py` | `meridian/evaluate.py` | Check file keyed by check type; `required_reads`, effect counts, `approvals` and `tool_calls` from the trace and audit; recovery held over ticks the grader advances after the run. |
 | `agents/gatekeeper.py`, `agents/catalog.lock.json` | `sessions/course-02-agentic-ai/03-mcp-integration/starter/gateway.py`, `catalog.lock.json` | The three hooks: `screen` (the course's `approve_tool`) shows only needed tools that are in the lockfile with the same hash; `check_call` refuses a tool refused for scope earlier in the run, and an unfiltered search; `after_call` remembers scope refusals. Beyond the course, which pins descriptions only, the hash covers the whole definition the model is sent (name, description and parameter schema), and the lockfile pins the reviewed scopes: credentials granting more hide every tool of that server. |

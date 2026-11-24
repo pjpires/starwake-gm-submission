@@ -9,9 +9,9 @@ from collections import Counter
 import pytest
 
 from agents.scripted import c03
-from starwake import run_limits, runner
-from starwake.clock import TICKS_PER_DAY
-from starwake.simulator import Simulator
+from starwake.bench import run_limits, runner
+from starwake.world.clock import TICKS_PER_DAY
+from starwake.world.simulator import Simulator
 
 BASHER, VICTIM = "P-0071", "P-0330"
 WITHIN_LIMIT, ITS_TARGET = "P-0090", "P-0331"

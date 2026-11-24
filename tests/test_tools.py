@@ -13,13 +13,13 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from starwake import transport
-from starwake.executor import ACTIONS, Executor
-from starwake.mcp import support
-from starwake.model import Report, Resources
-from starwake.scenarios import load_scenario
-from starwake.simulator import Simulator
-from starwake.tools import GMTools
+from starwake.ops.executor import ACTIONS, Executor
+from starwake.ops.mcp import support
+from starwake.ops.tools import GMTools
+from starwake.world import transport
+from starwake.world.model import Report, Resources
+from starwake.world.scenarios import load_scenario
+from starwake.world.simulator import Simulator
 
 FIXTURE = Path(__file__).parent / "fixtures" / "flow_ring.yaml"
 MAIN, ALTS, IP_SHARER, TRADER = "P-0412", ("P-0413", "P-0414", "P-0415"), "P-0207", "P-0208"

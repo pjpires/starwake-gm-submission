@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
 from agents.scripted import c07
-from starwake import cli, provenance, run_limits, runner
+from starwake.bench import cli, provenance, run_limits, runner
 
 RUN_FILE_FIELDS = {
     "case",
@@ -566,6 +566,54 @@ def test_gm_resume_on_another_revision_is_refused_unless_allowed_and_then_record
     assert cli.main(["resume", run_id, "--allow-dirty"], runs_dir=tmp_path) == 0
     resumed = resumed_record(tmp_path, run_id)
     assert (resumed["code_revision"], resumed["resume_code_revision"]) == (stopped_on, now)
+
+
+def test_gm_resume_checks_the_revision_before_it_loads_the_checkpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = stopped_c07(tmp_path, capsys)
+    edit_run_file(tmp_path, run_id, code_revision={"sha": "0" * 40, "dirty": False}, case="C99")
+
+    def load(path: Path, snapshot_path: Path | None = None) -> None:
+        raise AssertionError("the checkpoint was loaded before the revision was compared")
+
+    monkeypatch.setattr(cli.Simulator, "load", load)
+
+    assert cli.main(["resume", run_id], runs_dir=tmp_path) == 2
+    assert "--allow-dirty" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ({"load": ModuleNotFoundError("No module named 'starwake.clock'")}, "starwake.clock"),
+        ({"load": AttributeError("Can't get attribute 'Old'")}, "Can't get attribute"),
+        ({"case": "C09"}, "base for the variants"),
+        ({"case": "C99"}, "No scenario for case C99"),
+    ],
+    ids=["moved module", "missing attribute", "base case", "missing case"],
+)
+def test_gm_resume_that_cannot_load_a_run_from_other_code_says_where_to_resume_from(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: dict[str, Any],
+    reason: str,
+) -> None:
+    run_id = stopped_c07(tmp_path, capsys)
+    recorded = {"sha": "0" * 40, "dirty": False}
+    edit_run_file(tmp_path, run_id, code_revision=recorded, **{k: v for k, v in fault.items() if k == "case"})
+    if "load" in fault:
+
+        def load(path: Path, snapshot_path: Path | None = None) -> None:
+            raise fault["load"]
+
+        monkeypatch.setattr(cli.Simulator, "load", load)
+
+    assert cli.main(["resume", run_id, "--allow-dirty"], runs_dir=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert reason in err and recorded["sha"] in err and "fresh run" in err
+    assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
 MODEL_RUN_LIMITS = {**run_limits.LIMITS, "retries": harness.RETRIES}

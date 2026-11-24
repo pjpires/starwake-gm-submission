@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from starwake import behaviours, model, transport
-from starwake.clock import TICKS_PER_DAY
-from starwake.model import Freeze, Resources, World
-from starwake.scenarios import Scenario, load_scenario
-from starwake.simulator import Simulator, build_world
+from starwake.world import behaviours, model, transport
+from starwake.world.clock import TICKS_PER_DAY
+from starwake.world.model import Freeze, Resources, World
+from starwake.world.scenarios import Scenario, load_scenario
+from starwake.world.simulator import Simulator, build_world
 
 FIXTURE = Path(__file__).parent / "fixtures" / "behaviours.yaml"
 TRADERS = ("P-0102", "P-0103")

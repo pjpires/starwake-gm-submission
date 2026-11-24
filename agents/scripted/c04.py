@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from agents.scripted import with_approval
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 FLAG = "fleet_recall_v2"
 MULTIPLIER = "recall_cargo_multiplier"

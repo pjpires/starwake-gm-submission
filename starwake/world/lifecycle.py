@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from starwake import transport
-from starwake.model import Freeze, World
+from starwake.world import transport
+from starwake.world.model import Freeze, World
 
 
 def freeze(world: World, player_id: str, ttl_ticks: int | None = None, renew: bool = False) -> dict[str, Any]:

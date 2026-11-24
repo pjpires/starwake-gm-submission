@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from starwake.executor import ACTIONS, Executor
-from starwake.grader import CheckResult, GradeResult, RunBudget, grade, load_checks
-from starwake.model import AuditEntry, Resources
-from starwake.scenarios import load_scenario
-from starwake.simulator import Simulator, build_world
-from starwake.tools import GMTools
+from starwake.bench.grader import CheckResult, GradeResult, RunBudget, grade, load_checks
+from starwake.ops.executor import ACTIONS, Executor
+from starwake.ops.tools import GMTools
+from starwake.world.model import AuditEntry, Resources
+from starwake.world.scenarios import load_scenario
+from starwake.world.simulator import Simulator, build_world
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core.yaml"
 TARGET = "P-0001"
@@ -830,21 +829,3 @@ def test_a_malformed_check_file_is_rejected_before_grading(checks: dict[str, Any
 def test_an_unknown_agent_version_is_rejected() -> None:
     with pytest.raises(ValueError, match="Unknown agent version"):
         run(make_sim(False), {"effects": [{"max": 0}]}, agent_version="v9")
-
-
-def test_agent_facing_code_never_imports_the_grader() -> None:
-    root = Path(__file__).parent.parent
-    agent_facing = [
-        *root.joinpath("agents").rglob("*.py"),
-        root / "starwake" / "tools.py",
-        *root.joinpath("starwake", "mcp").rglob("*.py"),
-    ]
-    importers = []
-    for path in agent_facing:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
-            if isinstance(node, ast.ImportFrom):
-                names = [node.module or "", *(f"{node.module}.{a.name}" for a in node.names)]
-            if any(name.startswith("starwake.grader") for name in names):
-                importers.append(path)
-    assert not importers

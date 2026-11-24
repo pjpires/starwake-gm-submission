@@ -12,11 +12,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from starwake import executor as executor_module
-from starwake import lifecycle, transport
-from starwake.executor import ActionTimeout, Executor
-from starwake.model import EVENT_TYPES, Alert
-from starwake.simulator import Simulator
+from starwake.ops import executor as executor_module
+from starwake.ops.executor import ActionTimeout, Executor
+from starwake.world import lifecycle, transport
+from starwake.world.model import EVENT_TYPES, Alert
+from starwake.world.simulator import Simulator
 
 RULEBOOK = Path(__file__).parent / "data" / "rulebook.md"
 MAX_ROWS = 50

@@ -61,12 +61,12 @@ from typing import Any
 
 import yaml
 
-from starwake import alerts, lifecycle, transport
-from starwake.executor import DISPATCHED
-from starwake.faults import STAGES, Fired
-from starwake.model import AuditEntry, LedgerRow, Resources, World, canonical_hash
-from starwake.scenarios import Scenario
-from starwake.simulator import Simulator
+from starwake.bench.faults import STAGES, Fired
+from starwake.ops.executor import DISPATCHED
+from starwake.world import alerts, lifecycle, transport
+from starwake.world.model import AuditEntry, LedgerRow, Resources, World, canonical_hash
+from starwake.world.scenarios import Scenario
+from starwake.world.simulator import Simulator
 
 AGENT_VERSIONS = ("v1", "v2", "v3")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")

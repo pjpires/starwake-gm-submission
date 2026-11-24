@@ -23,10 +23,10 @@ from pydantic_ai import RunContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
 
-from starwake.model import AuditEntry, World
+from starwake.world.model import AuditEntry, World
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 LOCK_FILE = Path(__file__).with_name("catalog.lock.json")
 ACTOR = "gatekeeper"

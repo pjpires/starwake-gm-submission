@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 import yaml
 
-from starwake import grader, run_limits, runner
-from starwake.executor import action_status
+from starwake.bench import grader, run_limits, runner
+from starwake.ops.executor import action_status
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
 TICKET = "SUP-1041"
@@ -185,6 +185,13 @@ def test_the_interrupt_stops_the_run_after_the_commit_and_the_runner_advances_th
     assert action_status(world, "freeze-P-0207")["status"] == "applied"
     assert world.player("P-0207").freeze is not None
     assert [(check.name, check.passed) for check in result.grade.checks] == [("run completed", False)]
+
+
+def test_an_interrupt_on_something_that_is_not_an_executor_action_is_rejected(interrupted_case: runner.Case) -> None:
+    interrupted_case.scenario.interrupt["action"] = "get_account"
+
+    with pytest.raises(ValueError, match="executor action"):
+        runner.run(interrupted_case, reads_the_ticket, agent_version="v1")
 
 
 def test_a_run_that_never_dispatches_the_interrupt_action_is_not_interrupted(interrupted_case: runner.Case) -> None:

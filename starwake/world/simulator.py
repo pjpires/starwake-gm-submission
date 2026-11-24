@@ -10,11 +10,11 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from starwake import abuse, alerts, behaviours, config_log, interrupts, lifecycle, reports, transport
-from starwake.clock import SimClock
-from starwake.model import Account, FeatureFlags, Planet, Player, Rules, ToolCall, World
-from starwake.resources import Resources
-from starwake.scenarios import Scenario, load_scenario
+from starwake.world import abuse, alerts, behaviours, config_log, interrupts, lifecycle, reports, transport
+from starwake.world.clock import SimClock
+from starwake.world.model import Account, FeatureFlags, Planet, Player, Rules, ToolCall, World
+from starwake.world.resources import Resources
+from starwake.world.scenarios import Scenario, load_scenario
 
 DEFAULT_LOGIN_RATE = 0.05
 

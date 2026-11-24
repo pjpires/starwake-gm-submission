@@ -16,7 +16,7 @@ from agents.contracts import Finding, GMReport, ReportedAction
 from agents.scripted import c01, support, with_approval
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.runner import AgentContext
+    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> GMReport:

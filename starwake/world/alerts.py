@@ -5,8 +5,8 @@ from __future__ import annotations
 from statistics import median
 from typing import Any
 
-from starwake import transport
-from starwake.model import Alert, Resources, World
+from starwake.world import transport
+from starwake.world.model import Alert, Resources, World
 
 MISMATCH = "cargo_mismatch"
 INFLOW = "transfer_inflow_high"
