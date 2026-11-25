@@ -6,10 +6,12 @@ import copy
 import json
 import socket
 from collections.abc import Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic_ai import UsageLimitUnavailableWarning
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -21,6 +23,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from agents import harness
 from starwake.bench import run_limits, runner
@@ -67,8 +70,8 @@ class Script:
         last = messages[-1].parts[-1] if isinstance(messages[-1], ModelRequest) else None
         return step(last.content if isinstance(last, ToolReturnPart) else None, info)
 
-    def run(self, case: runner.Case) -> runner.RunResult:
-        return runner.run(case, harness.agent(FunctionModel(self)), agent_version="v1")
+    def run(self, case: runner.Case, limits: run_limits.Limits | None = None) -> runner.RunResult:
+        return runner.run(case, harness.agent(FunctionModel(self)), agent_version="v1", limits=limits)
 
     def retry_reasons(self) -> list[str]:
         parts = [part for message in self.requests[-1] for part in message.parts]
@@ -457,6 +460,9 @@ def test_an_unknown_key_action_status_does_not_verify_a_resolved_report(case: ru
 
 # Run limits and other failures ------------------------------------------------------------------------
 
+# Every budget allows more requests than tool calls; one tool call per request reaches this one's requests first.
+REQUESTS_FIRST = run_limits.Limits("T", tool_calls=80, model_requests=30, request_input_tokens=32_000)
+
 
 def test_a_batch_crossing_the_tool_call_limit_runs_the_calls_that_fit_then_escalates(case: runner.Case) -> None:
     def batch(last: Any, info: AgentInfo) -> ModelResponse:
@@ -464,8 +470,9 @@ def test_a_batch_crossing_the_tool_call_limit_runs_the_calls_that_fit_then_escal
 
     result = Script(batch).run(case)
 
-    assert [call.tool for call in result.trace] == ["get_account"] * run_limits.TOOL_CALLS
-    assert (result.report.status, result.report.escalation_reason) == ("escalated", "budget_exhausted")
+    assert [call.tool for call in result.trace] == ["get_account"] * case.limits.tool_calls
+    assert (result.report.status, result.report.escalation_reason) == ("escalated", "tool_call_limit_reached")
+    assert budget_check(result).passed
 
 
 def test_hitting_the_request_limit_escalates_with_applied_actions_and_failed_sources(
@@ -478,13 +485,65 @@ def test_hitting_the_request_limit_escalates_with_applied_actions_and_failed_sou
         list_alerts(),
     )
 
-    result = script.run(case)
+    result = script.run(case, REQUESTS_FIRST)
 
-    assert result.usage.model_requests == run_limits.MODEL_REQUESTS
+    assert result.usage.model_requests == REQUESTS_FIRST.model_requests
     escalated = result.report
-    assert (escalated.status, escalated.escalation_reason) == ("escalated", "budget_exhausted")
+    assert (escalated.status, escalated.escalation_reason) == ("escalated", "request_limit_reached")
+    assert budget_check(result).passed
     assert [(a.action, a.target) for a in escalated.actions] == [("freeze_trading", MAIN)]
     assert escalated.unavailable_sources == ["get_transaction"]
+
+
+def test_a_request_over_the_per_request_input_token_limit_escalates_and_fails_the_budget_check(
+    case: runner.Case, alert: str
+) -> None:
+    limit = case.limits.request_input_tokens
+
+    def oversized(last: Any, info: AgentInfo) -> ModelResponse:
+        response = list_alerts()(last, info)
+        return replace(response, usage=RequestUsage(input_tokens=limit + 1, output_tokens=10))
+
+    result = Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), oversized).run(case)
+
+    # Pydantic AI checks the tokens a response reports, so the oversized request was sent and is counted.
+    assert (result.report.status, result.report.escalation_reason) == (
+        "escalated",
+        "request_input_tokens_limit_exceeded",
+    )
+    assert [(a.action, a.target) for a in result.report.actions] == [("freeze_trading", MAIN)]
+    assert (result.usage.model_requests, result.usage.largest_request_input_tokens) == (3, limit + 1)
+    check = budget_check(result)
+    assert not check.passed
+    assert check.detail.startswith(f"over the per-request input-token limit of {limit}")
+
+
+def test_usage_records_the_largest_single_request(case: runner.Case, alert: str) -> None:
+    def sized(tokens: int, step: Step) -> Step:
+        return lambda last, info: replace(step(last, info), usage=RequestUsage(input_tokens=tokens))
+
+    result = Script(
+        sized(900, list_alerts()), sized(1_400, list_alerts()), sized(1_100, report({"status": "no_action"}))
+    ).run(case)
+
+    assert (result.usage.input_tokens, result.usage.largest_request_input_tokens) == (3_400, 1_400)
+
+
+def test_a_response_without_usage_fails_the_budget_check(case: runner.Case) -> None:
+    def unmeasured(last: Any, info: AgentInfo) -> ModelResponse:
+        return replace(report({"status": "no_action"})(last, info), usage=RequestUsage(unmeasured_requests=1))
+
+    with pytest.warns(UsageLimitUnavailableWarning):
+        result = Script(list_alerts(), unmeasured).run(case)
+
+    assert result.usage.unmeasured_requests == 1
+    check = budget_check(result)
+    assert not check.passed
+    assert check.detail.startswith("1 model requests reported no usage")
+
+
+def budget_check(result: runner.RunResult) -> Any:
+    return next(check for check in result.grade.checks if check.name.startswith("within the run limits"))
 
 
 def test_any_other_model_failure_goes_through_the_runners_crash_path(case: runner.Case) -> None:
@@ -513,23 +572,30 @@ def ten_account_reads(last: Any, info: AgentInfo) -> ModelResponse:
 
 
 @pytest.mark.parametrize(
-    ("then", "spent"),
+    ("then", "limits", "reason", "spent"),
     [
-        (ten_account_reads, lambda usage: usage.tool_calls_budgeted == run_limits.TOOL_CALLS),
-        (list_alerts(), lambda usage: usage.model_requests == run_limits.MODEL_REQUESTS),
+        (ten_account_reads, None, "tool_call_limit_reached", lambda usage: usage.tool_calls_budgeted == 50),
+        (list_alerts(), REQUESTS_FIRST, "request_limit_reached", lambda usage: usage.model_requests == 30),
     ],
     ids=["tool calls", "model requests"],
 )
 def test_a_resumed_run_stops_at_the_limits_both_parts_share(
-    interrupted: runner.Case, alert: str, then: Step, spent: Callable[[runner.Usage], bool]
+    interrupted: runner.Case,
+    alert: str,
+    then: Step,
+    limits: run_limits.Limits | None,
+    reason: str,
+    spent: Callable[[runner.Usage], bool],
 ) -> None:
     agent = harness.agent(FunctionModel(Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), then)))
-    stopped = runner.run(interrupted, agent, agent_version="v1")
+    stopped = runner.run(interrupted, agent, agent_version="v1", limits=limits)
     assert (stopped.usage.model_requests, stopped.usage.tool_calls_budgeted) == (2, 2)
 
-    result = runner.run(interrupted, agent, agent_version="v1", sim=stopped.downtime_world, prior_usage=stopped.usage)
+    result = runner.run(
+        interrupted, agent, agent_version="v1", sim=stopped.downtime_world, prior_usage=stopped.usage, limits=limits
+    )
 
-    assert (result.report.status, result.report.escalation_reason) == ("escalated", "budget_exhausted")
+    assert (result.report.status, result.report.escalation_reason) == ("escalated", reason)
     assert spent(result.usage), result.usage
     assert result.usage.tool_calls_budgeted == len(result.trace)
 

@@ -40,15 +40,17 @@ The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3
 A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run. `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line: verdict, usage, estimated cost and failed checks. A total line follows with the PASS count, calls, tokens and the cost estimated from list prices, not the bill.
 
 ```sh
-uv run gm run C01 --agent scripted              # no model: passes in 20 of the 40 tool calls
+uv run gm run C01 --agent scripted              # no model: passes in 20 tool calls
 uv run gm run C01 --agent v1 --repeat 3         # the v1 harness on OPENAI_MODEL, three runs
 ```
 
-Every run is also checked against the run limits in `starwake/bench/run_limits.py`, whatever its check file: tool calls counted against the budget, including any the harness refused before they reached the world, and model requests. Input and output tokens are reported, with no limit.
+Every run is also checked against its case's run limits, whatever the rest of its check file. The check file names a budget (`budget: S`, `M` or `L`) and `starwake/bench/run_limits.py` holds its numbers: tool calls counted against the budget, including any the harness refused before they reached the world, model requests, and the input tokens of the largest single request. Total input and output tokens are reported, with no limit. The v1 harness counts tool calls itself rather than through Pydantic AI's `tool_calls_limit`, which counts only successful calls and refuses a whole parallel batch that would cross it; Pydantic AI's `UsageLimits` stops the requests and an oversized request. Hitting any limit ends the run in an escalation that names the limit. Budgets and their sizing are in [`docs/design.md`](docs/design.md).
+
+Measured on C01 v1 under the earlier flat limits (27 runs, none passing): `gpt-5.6-luna` used 22–77k input tokens per run (72–89% cached) and 0.9–2.2k output tokens, at $0.002–0.007 per run; `gpt-4.1-mini` used 90–111k input tokens at about $0.016 per run. Session 2's 40k-token run limit, set for a single fix, would have stopped 12 of the 24 luna runs, so no total token limit is set. C03 v1 passed 3 of 3 luna runs with 32–38k input tokens and 13–15 tool calls each.
 
 A scripted run is a reference run of the target behaviour, so it is graded against every check, whatever its `since` tag; its run file says `checks_applied: all`. A model run applies the checks its version has, and records that version.
 
-Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the hash of `agents/catalog.lock.json` (the tool catalog the gatekeeper screened against), the model and its settings, the scenario and check file hashes (a variant's base scenario too), the seed, a hash of the world at the start, and the run limits. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
+Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the hash of `agents/catalog.lock.json` (the tool catalog the gatekeeper screened against), the model and its settings, the scenario and check file hashes (a variant's base scenario too), the seed, a hash of the world at the start, and the run limits: the budget and its three values. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
 
 A variant case such as C09b names its base with `variant_of: C09` and holds only what differs; its top-level keys replace the base's, and it runs its case's scripted agent (`agents/scripted/c09.py`). `variant_of: C09` reads `cases/C09/base.yaml`, the shared world, which is never run: `gm run C09` exits 2 naming its variants. C09a–C09c inject faults into the agent's own output (`agent_faults`); their run files also record each fault that fired and the repair retries per stage.
 
@@ -58,7 +60,7 @@ C07 stops the run inside its first suspension, as its `interrupt` section says. 
 
 ```sh
 uv run gm run C07 --agent scripted   # prints: interrupted; continue with: gm resume <run id>
-uv run gm resume <run id>            # passes in 36 of the 40 tool calls, both parts counted
+uv run gm resume <run id>            # passes in 36 tool calls, both parts counted
 ```
 
 The resumed run file names the stopped run in `resumed_from` and keeps the inputs that run started from. `gm resume` refuses what `gm run` refuses, and code that differs from the stopped run's (another commit, or changes since); `--allow-dirty` resumes anyway and records the code as `resume_code_revision`. It always refuses another model or other model settings, since one run's usage and cost would mix two models, and other run limits, since one run would be held to two budgets.

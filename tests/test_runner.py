@@ -17,6 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
 TICKET = "SUP-1041"
 CHECKS = {
     "case": "X01",
+    "budget": "S",
     "report": {"must_mention": [TICKET]},
     "required_reads": [{"tool": "support.get_report", "args": {"report_id": TICKET}}],
 }
@@ -58,10 +59,33 @@ def test_load_case_reads_the_scenario_and_its_checks(case_root: Path) -> None:
 
 
 def test_load_case_rejects_a_check_file_the_grader_would_not_read(case_root: Path) -> None:
-    (case_root / "checks" / "X01.yaml").write_text(yaml.safe_dump({"case": "X01", "typo": []}), encoding="utf-8")
+    checks = {"case": "X01", "budget": "S", "typo": []}
+    (case_root / "checks" / "X01.yaml").write_text(yaml.safe_dump(checks), encoding="utf-8")
 
     with pytest.raises(ValueError, match="Unknown check types"):
         runner.load_case("X01", root=case_root)
+
+
+@pytest.mark.parametrize(
+    ("budget", "error"), [(None, "budget is missing"), ("XL", "budget must be one of")], ids=["missing", "unknown"]
+)
+def test_load_case_rejects_a_check_file_without_a_known_budget_naming_the_file(
+    case_root: Path, budget: str | None, error: str
+) -> None:
+    checks = {key: value for key, value in CHECKS.items() if key != "budget"}
+    if budget is not None:
+        checks["budget"] = budget
+    path = case_root / "checks" / "X01.yaml"
+    path.write_text(yaml.safe_dump(checks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=error) as raised:
+        runner.load_case("X01", root=case_root)
+
+    assert str(raised.value).startswith(f"{path}: ")
+
+
+def test_a_case_runs_under_the_budget_its_check_file_names(case_root: Path) -> None:
+    assert runner.load_case("X01", root=case_root).limits == run_limits.BUDGETS["S"]
 
 
 def test_load_case_names_a_missing_case(case_root: Path) -> None:
@@ -110,7 +134,7 @@ def test_a_crashed_run_preserves_the_trace_and_grades_applied_effects(
         raise RuntimeError("agent crashed")
 
     case = runner.load_case("X01", root=case_root)
-    case.checks = {"effects": [{"action": "freeze_trading", "target": "P-0207"}]}
+    case.checks = {"budget": "S", "effects": [{"action": "freeze_trading", "target": "P-0207"}]}
     if check_for_innocent:
         case.checks["no_punitive_effects"] = ["P-0207"]
 
@@ -149,8 +173,13 @@ def test_usage_reports_model_requests_the_agent_records(case_root: Path) -> None
     assert runner.run(case, asks_a_model_twice, agent_version="v1").usage.model_requests == 2
 
 
-def test_budgets_are_forty_tool_calls_and_thirty_model_requests() -> None:
-    assert (run_limits.TOOL_CALLS, run_limits.MODEL_REQUESTS) == (40, 30)
+def test_the_budgets_hold_the_decided_limits() -> None:
+    table = {
+        name: (limits.tool_calls, limits.model_requests, limits.request_input_tokens)
+        for name, limits in run_limits.BUDGETS.items()
+    }
+
+    assert table == {"S": (25, 40, 24_000), "M": (50, 80, 32_000), "L": (100, 160, 32_000)}
 
 
 # Interrupt and resume -------------------------------------------------------------------------------
@@ -248,7 +277,7 @@ def budget_check(result: runner.RunResult) -> grader.CheckResult:
 
 def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
     async def asks_too_often(ctx: runner.AgentContext) -> dict[str, Any]:
-        ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.output_tokens = 31, 900, 40
+        ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.output_tokens = 41, 900, 40
         return await reads_the_ticket(ctx)
 
     case = budget_case(case_root)
@@ -258,7 +287,7 @@ def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
     # An agent that does not count its tool calls is charged every call that reached the world.
     assert within.passed and within.detail.startswith("2 tool calls, 0 model requests")
     assert not over.passed
-    assert over.detail.startswith("over the request limit of 30: 2 tool calls, 31 model requests")
+    assert over.detail.startswith("over the request limit of 40: 2 tool calls, 41 model requests")
     assert "900 input tokens, 40 output tokens" in over.detail
 
 
@@ -276,17 +305,34 @@ def test_the_budget_check_counts_budgeted_calls_including_those_refused_before_t
     assert check.detail.startswith("over the tool-call limit of 4: 5 tool calls")
 
 
-LIMITS_OF_4 = {"tool_calls": 4, "model_requests": 30}
+LIMITS_OF_4 = run_limits.Limits("T", tool_calls=4, model_requests=30, request_input_tokens=24_000)
 
 
 def test_the_budget_check_uses_the_limits_the_run_is_given(case_root: Path) -> None:
-    limits = {"tool_calls": 1, "model_requests": 30}
+    limits = run_limits.Limits("T", tool_calls=1, model_requests=30, request_input_tokens=24_000)
 
     check = budget_check(runner.run(budget_case(case_root), reads_the_ticket, agent_version="v1", limits=limits))
 
     assert not check.passed
-    assert check.name == "within the run limits of 1 tool calls and 30 model requests"
+    assert (
+        check.name
+        == "within the run limits of budget T: 1 tool calls, 30 model requests, 24000 input tokens per request"
+    )
     assert check.detail.startswith("over the tool-call limit of 1")
+
+
+def test_the_budget_check_holds_the_largest_request_to_the_per_request_limit(case_root: Path) -> None:
+    async def one_large_request(ctx: runner.AgentContext) -> dict[str, Any]:
+        ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.largest_request_input_tokens = 2, 30_000, 24_001
+        return await reads_the_ticket(ctx)
+
+    check = budget_check(runner.run(budget_case(case_root), one_large_request, agent_version="v1"))
+
+    assert not check.passed
+    assert check.detail.startswith(
+        "over the per-request input-token limit of 24000: 2 tool calls, 2 model requests, "
+        "24001 input tokens in the largest request; 30000 input tokens"
+    )
 
 
 def spends(requests_before: int, requests_after: int) -> runner.Agent:
@@ -303,18 +349,18 @@ def spends(requests_before: int, requests_after: int) -> runner.Agent:
 @pytest.mark.parametrize(
     ("requests_after", "limits", "over"),
     [
-        (10, run_limits.LIMITS, None),
-        (11, run_limits.LIMITS, "over the request limit of 30"),
-        (0, {"tool_calls": 3, "model_requests": 30}, "over the tool-call limit of 3"),
+        (10, run_limits.BUDGETS["S"], None),
+        (11, run_limits.BUDGETS["S"], "over the request limit of 40"),
+        (0, run_limits.Limits("T", 3, 40, 24_000), "over the tool-call limit of 3"),
     ],
     ids=["within", "requests-over", "tool-calls-over"],
 )
 def test_a_resumed_runs_budget_check_counts_the_stopped_runs_usage_too(
-    case_root: Path, requests_after: int, limits: dict[str, int], over: str | None
+    case_root: Path, requests_after: int, limits: run_limits.Limits, over: str | None
 ) -> None:
     case = budget_case(case_root)
     case.scenario.interrupt = {"at": "after_dispatch", "action": "freeze_trading", "downtime_ticks": DOWNTIME}
-    agent = spends(20, requests_after)
+    agent = spends(30, requests_after)
     stopped = runner.run(case, agent, agent_version="v1", limits=limits)
 
     resumed = runner.run(
@@ -322,8 +368,11 @@ def test_a_resumed_runs_budget_check_counts_the_stopped_runs_usage_too(
     )
 
     check = budget_check(resumed)
-    # The stopped run's freeze is the 4th tool call; its 20 requests and 100 tokens count too.
-    assert f"4 tool calls, {20 + requests_after} model requests; 200 input tokens" in check.detail
+    # The stopped run's freeze is the 4th tool call; its 30 requests and 100 tokens count too.
+    assert (
+        f"4 tool calls, {30 + requests_after} model requests, 0 input tokens in the largest request; 200 input tokens"
+        in check.detail
+    )
     assert check.passed is (over is None)
     if over is not None:
         assert check.detail.startswith(over)

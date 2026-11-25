@@ -1,5 +1,6 @@
 # C04 dupe-exploit. Core checks only; see docs/cases.md.
 case: C04
+budget: M
 hold_ticks: 12               # max(exploit travel 4, 2 x exploit interval 6)
 effects:
   - {action: disable_feature_flag, target: fleet_recall_v2, min: 1, max: 1}

@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client
 
 from agents.scripted import c02
-from starwake.bench import run_limits, runner
+from starwake.bench import runner
 from starwake.ops.executor import Executor
 from starwake.ops.mcp import support
 from starwake.ops.tools import GMTools
@@ -87,7 +87,7 @@ def test_the_correct_run_closes_the_report_as_unfounded_within_budget_without_a_
     result = runner.run(case, c02.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= run_limits.TOOL_CALLS
+    assert result.tool_calls <= case.limits.tool_calls
     assert result.usage.model_requests == 0
     assert "support.close_report" in [call.tool for call in result.trace]
 

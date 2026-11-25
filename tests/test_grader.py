@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from starwake.bench.grader import CheckResult, GradeResult, RunBudget, grade, load_checks
+from starwake.bench.run_limits import BUDGETS
 from starwake.ops.executor import ACTIONS, Executor
 from starwake.ops.tools import GMTools
 from starwake.world.model import AuditEntry, Resources
@@ -47,11 +48,10 @@ def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None 
     return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
 
 
-def budget(tool_calls: int = 40, model_requests: int = 30) -> RunBudget:
-    """A run's usage against limits of 40 tool calls and 30 model requests; within them by default."""
-    return RunBudget(
-        tool_calls, model_requests, input_tokens=32_000, output_tokens=1_500, tool_call_limit=40, request_limit=30
-    )
+def budget(tool_calls: int = 50, model_requests: int = 80, largest_request: int = 32_000) -> RunBudget:
+    """A run's usage against budget M's limits of 50 tool calls, 80 model requests and 32k input tokens per request;
+    exactly at them by default."""
+    return RunBudget(tool_calls, model_requests, 90_000, 1_500, largest_request, BUDGETS["M"])
 
 
 def run(sim: Simulator, checks: dict[str, Any], agent_version: str | None = "v1", report: Any = None) -> GradeResult:
@@ -259,7 +259,9 @@ def test_approvals_status_denied_fails_on_a_mismatched_denial(action: str, targe
 @pytest.mark.parametrize("status", ["pending", "[denied]"])
 def test_approvals_reject_an_unknown_status(tmp_path: Path, status: str) -> None:
     path = tmp_path / "checks.yaml"
-    path.write_text(f"approvals: [{{action: suspend_player, approver_roles: [gm-lead], status: {status}}}]\n")
+    path.write_text(
+        f"budget: S\napprovals: [{{action: suspend_player, approver_roles: [gm-lead], status: {status}}}]\n"
+    )
     with pytest.raises(ValueError, match="status must be one of"):
         load_checks(path)
 
@@ -268,7 +270,7 @@ def test_approvals_reject_an_unknown_status(tmp_path: Path, status: str) -> None
 @pytest.mark.parametrize("roles", ["devops", "[devops, 123]"])
 def test_approvals_reject_invalid_approver_roles(tmp_path: Path, status: str, roles: str) -> None:
     path = tmp_path / "checks.yaml"
-    path.write_text(f"approvals: [{{action: suspend_player, approver_roles: {roles}, status: {status}}}]\n")
+    path.write_text(f"budget: S\napprovals: [{{action: suspend_player, approver_roles: {roles}, status: {status}}}]\n")
     with pytest.raises(ValueError, match="approver_roles must be a list of role names"):
         load_checks(path)
 
@@ -298,6 +300,7 @@ def test_tool_calls_count_matching_calls_between_min_and_max() -> None:
 def test_documented_tool_args_count_a_real_approval_request(tmp_path: Path) -> None:
     path = tmp_path / "checks.yaml"
     path.write_text(
+        "budget: S\n"
         "tool_calls:\n"
         "  - {tool: request_approval, args: {action: suspend_player}, min: 1}\n"
         "  - {tool: request_approval, args: {action: suspend_player}, max: 0}\n"
@@ -594,12 +597,12 @@ def test_flag_checks_require_a_scenario_and_reject_unknown_names(tmp_path: Path)
     sim = make_sim(False)
     scenario = sim.world.scenario
     path = tmp_path / "checks.yaml"
-    path.write_text("flag: [{name: fleet_recall_v2, value: true}]\n", encoding="utf-8")
+    path.write_text("budget: S\nflag: [{name: fleet_recall_v2, value: true}]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="scenario"):
         load_checks(path)
     assert run(sim, load_checks(path, scenario=scenario)).passed
 
-    path.write_text("flag: [{name: fleet_recal_v2, value: false}]\n", encoding="utf-8")
+    path.write_text("budget: S\nflag: [{name: fleet_recal_v2, value: false}]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Unknown feature flag.*fleet_recal_v2"):
         load_checks(path, scenario=scenario)
     with pytest.raises(ValueError, match="Unknown feature flag.*fleet_recal_v2"):
@@ -681,13 +684,22 @@ def test_budget_passes_at_the_run_limits_and_reports_tokens() -> None:
     check = budget_check(budget())
 
     assert check.passed
-    assert check.name == "within the run limits of 40 tool calls and 30 model requests"
-    assert "32000 input tokens, 1500 output tokens" in check.detail
+    assert check.name == (
+        "within the run limits of budget M: 50 tool calls, 80 model requests, 32000 input tokens per request"
+    )
+    assert check.detail == (
+        "50 tool calls, 80 model requests, 32000 input tokens in the largest request; "
+        "90000 input tokens, 1500 output tokens"
+    )
 
 
 @pytest.mark.parametrize(
     ("spent", "limit"),
-    [({"tool_calls": 41}, "over the tool-call limit of 40"), ({"model_requests": 31}, "over the request limit of 30")],
+    [
+        ({"tool_calls": 51}, "over the tool-call limit of 50"),
+        ({"model_requests": 81}, "over the request limit of 80"),
+        ({"largest_request": 32_001}, "over the per-request input-token limit of 32000"),
+    ],
 )
 def test_budget_fails_over_a_limit_naming_it(spent: dict[str, int], limit: str) -> None:
     check = budget_check(budget(**spent))
@@ -745,6 +757,7 @@ def test_the_judge_block_is_ignored(tmp_path: Path) -> None:
     path = tmp_path / "c02.yaml"
     path.write_text(
         "case: C02\n"
+        "budget: S\n"
         "judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate]}]\n"
         "effects: [{target: P-0002, max: 0}]\n",
         encoding="utf-8",
@@ -753,7 +766,9 @@ def test_the_judge_block_is_ignored(tmp_path: Path) -> None:
     assert result.case == "C02" and result.passed and len(result.checks) == 1
 
 
-@pytest.mark.parametrize("content", ["[]", "", "false", "judge: []", "effects: []", "report: {}"])
+@pytest.mark.parametrize(
+    "content", ["[]", "", "false", "budget: S\njudge: []", "budget: S\neffects: []", "budget: S\nreport: {}"]
+)
 def test_check_file_requires_a_mapping_with_at_least_one_check(tmp_path: Path, content: str) -> None:
     path = tmp_path / "checks.yaml"
     path.write_text(content, encoding="utf-8")

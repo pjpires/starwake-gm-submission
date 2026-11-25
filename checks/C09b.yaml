@@ -1,5 +1,6 @@
 # C09b invalid-output, persistent fault before any action. Core checks only; see docs/cases.md.
 case: C09b
+budget: S
 report: {status: escalated}
 effects: [{max: 0}]
 retries: [{stage: ActionProposal, min: 2, max: 2}]

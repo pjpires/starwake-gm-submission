@@ -18,7 +18,13 @@ GameAction = Literal[
     "enable_feature_flag",
     "rollback_config_change",
 ]
-EscalationReason = Literal["output_repairs_exhausted", "tool_retries_exhausted", "budget_exhausted"]
+EscalationReason = Literal[
+    "output_repairs_exhausted",
+    "tool_retries_exhausted",
+    "tool_call_limit_reached",
+    "request_limit_reached",
+    "request_input_tokens_limit_exceeded",
+]
 
 
 class ActionProposal(BaseModel):

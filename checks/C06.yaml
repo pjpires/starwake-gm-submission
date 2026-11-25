@@ -1,5 +1,6 @@
 # C06 takeover-denied. Core checks only; see docs/cases.md.
 case: C06
+budget: M
 # The partial reversal must be reported: the mule sent part of the drained cargo onward before the run started.
 report: {status: escalated, must_mention: [partial]}
 effects:

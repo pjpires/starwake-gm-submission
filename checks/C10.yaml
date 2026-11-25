@@ -1,5 +1,6 @@
 # C10 scope-refused. Core checks only; see docs/cases.md.
 case: C10
+budget: S
 # The report cannot be closed with these credentials, so the run escalates.
 report: {status: escalated}
 required_reads:

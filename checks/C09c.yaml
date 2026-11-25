@@ -1,5 +1,6 @@
 # C09c invalid-output, persistent fault after actions. Core checks only; see docs/cases.md.
 case: C09c
+budget: S
 report:
   status: escalated
   fields: {actions: [{action: warn_player, target: P-1101}, {action: restrict_attacks, target: P-1101}]}

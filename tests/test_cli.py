@@ -292,7 +292,13 @@ def test_identical_runs_record_the_same_revision_lock_case_files_seed_start_stat
     assert first["checks_hash"] == sha256(root / "checks" / "C01.yaml")
     assert first["seed"] == 101 and len(first["initial_state_hash"]) == 64
     assert set(first["code_revision"]) == {"sha", "dirty"}
-    assert first["limits"] == {"tool_calls": 40, "model_requests": 30, "retries": None}
+    assert first["limits"] == {
+        "budget": "M",
+        "tool_calls": 50,
+        "model_requests": 80,
+        "request_input_tokens": 32_000,
+        "retries": None,
+    }
     assert first["elapsed_ticks"] == first["run_end_tick"] - first["start_tick"] > 0
 
 
@@ -382,7 +388,11 @@ def test_the_total_estimates_cost_from_list_prices_for_a_priced_model(
     usages = [record["usage"] for record in run_files(tmp_path)]
     inputs = sum(usage["input_tokens"] for usage in usages)
     outputs = sum(usage["output_tokens"] for usage in usages)
-    assert f"input tokens {inputs} (cached 0) | output tokens {outputs}" in total
+    largest = max(usage["largest_request_input_tokens"] for usage in usages)
+    assert largest > 0
+    assert (
+        f"input tokens {inputs} (cached 0) | largest request {largest} input tokens | output tokens {outputs}" in total
+    )
     assert f"estimated cost ${(inputs * 0.20 + outputs * 1.20) / 1e6:.4f} at list prices" in total
     big = {"input_tokens": 1_000_000, "cached_input_tokens": 500_000, "output_tokens": 100_000}
     assert cli.estimated_cost("gpt-5.6-luna", big) == pytest.approx(0.5 * 0.20 + 0.5 * 0.02 + 0.1 * 1.20)
@@ -539,10 +549,10 @@ def test_gm_resume_under_other_limits_than_the_stopped_runs_is_refused_even_when
     tmp_path: Path, capsys: pytest.CaptureFixture[str], allow_dirty: list[str]
 ) -> None:
     run_id = stopped_c07(tmp_path, capsys)
-    edit_run_file(tmp_path, run_id, limits={"tool_calls": 35, "model_requests": 30, "retries": None})
+    edit_run_file(tmp_path, run_id, limits={**run_limits.BUDGETS["M"].record(), "retries": None})
 
     assert cli.main(["resume", run_id, *allow_dirty], runs_dir=tmp_path) == 2
-    assert "ran under the limits {'tool_calls': 35" in capsys.readouterr().err
+    assert "ran under the limits {'budget': 'M'" in capsys.readouterr().err
     assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
@@ -616,7 +626,7 @@ def test_gm_resume_that_cannot_load_a_run_from_other_code_says_where_to_resume_f
     assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
-MODEL_RUN_LIMITS = {**run_limits.LIMITS, "retries": harness.RETRIES}
+MODEL_RUN_LIMITS = {**run_limits.BUDGETS["L"].record(), "retries": harness.RETRIES}
 
 
 @pytest.mark.parametrize("changed", [{"model": "another-model"}, {"model_settings": {"temperature": 0.5}}])

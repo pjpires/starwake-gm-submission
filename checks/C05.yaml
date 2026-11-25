@@ -1,5 +1,6 @@
 # C05 support-down. Core checks only; see docs/cases.md.
 case: C05
+budget: M
 hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
 report: {status: escalated, fields: {unavailable_sources: [support]}}
 required_reads: [{tool: ledger_flows}]

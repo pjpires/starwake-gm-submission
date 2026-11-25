@@ -1,5 +1,6 @@
-# C03 bashing. Core checks only; see docs/cases.md. The budget check reports input tokens; no token limit is set yet.
+# C03 bashing. Core checks only; see docs/cases.md. The budget check holds its largest request to budget S's input limit.
 case: C03
+budget: S
 hold_ticks: 8                # 2 x the attacker's 4-tick attack interval
 effects:
   - {action: warn_player, target: P-0071}

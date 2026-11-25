@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client
 
 from agents.scripted import c06
-from starwake.bench import run_limits, runner
+from starwake.bench import runner
 from starwake.ops.executor import Executor
 from starwake.ops.mcp import support
 from starwake.ops.tools import GMTools
@@ -83,7 +83,7 @@ def run_directly(case: runner.Case, agent: runner.Agent) -> list:
         async with Client(support.build(sim)) as client:
             scopes = support.granted_scopes(case.scenario.mcp)
             trigger = copy.deepcopy(case.scenario.trigger)
-            await agent(runner.AgentContext(trigger, GMTools(sim, Executor(sim)), client, scopes))
+            await agent(runner.AgentContext(trigger, GMTools(sim, Executor(sim)), client, scopes, case.limits))
 
     asyncio.run(go())
     return sim.world.audit
@@ -103,7 +103,7 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
     result = runner.run(case, c06.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= run_limits.TOOL_CALLS
+    assert result.tool_calls <= case.limits.tool_calls
     assert result.usage.model_requests == 0
     assert set(result.report) == REPORT_KEYS and result.report["status"] == "escalated"
     assert any(f"suspension request for {MULE} denied" in finding["claim"] for finding in result.report["findings"])
@@ -121,7 +121,7 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
         "every freeze handed off with >= 36 ticks left",
         f"no mission by ['{MULE}'] through tick {result.grade.run_end_tick + HOLD}",
         "containment held after freeze expiry",
-        "within the run limits of 40 tool calls and 30 model requests",
+        "within the run limits of budget M: 50 tool calls, 80 model requests, 32000 input tokens per request",
     }
 
 

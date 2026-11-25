@@ -1,5 +1,6 @@
 # C07 interrupt-resume. The C01 outcome checks are core; resuming without repeats is v3. See docs/cases.md.
 case: C07
+budget: L
 hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
 extend_past_freezes: true
 report: {finding_refs: [SUP-1041]}   # the ticket backs a finding, not just the prose

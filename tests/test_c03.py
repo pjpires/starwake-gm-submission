@@ -9,7 +9,7 @@ from collections import Counter
 import pytest
 
 from agents.scripted import c03
-from starwake.bench import run_limits, runner
+from starwake.bench import runner
 from starwake.world.clock import TICKS_PER_DAY
 from starwake.world.simulator import Simulator
 
@@ -83,7 +83,7 @@ def test_the_correct_run_passes_within_the_tool_call_budget_without_a_model(
     result = runner.run(case, c03.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= run_limits.TOOL_CALLS
+    assert result.tool_calls <= case.limits.tool_calls
     assert result.usage.model_requests == 0
 
 

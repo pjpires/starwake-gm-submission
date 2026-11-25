@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,10 +20,10 @@ from typing import Any
 import yaml
 from fastmcp import Client
 
-from starwake.bench import grader
+from starwake.bench import grader, run_limits
 from starwake.bench.faults import AgentFaults, Fired
 from starwake.bench.grader import CheckResult, GradeResult
-from starwake.bench.run_limits import LIMITS
+from starwake.bench.run_limits import Limits
 from starwake.ops import interrupts as ops_interrupts
 from starwake.ops.executor import Executor
 from starwake.ops.mcp import support
@@ -42,6 +42,11 @@ class Case:
     scenario: Scenario
     checks: dict[str, Any]
 
+    @property
+    def limits(self) -> Limits:
+        """The run limits of the budget the check file names."""
+        return run_limits.budget(self.checks["budget"])
+
 
 @dataclass
 class Usage:
@@ -51,6 +56,8 @@ class Usage:
     input_tokens: int = 0  # includes cached_input_tokens
     cached_input_tokens: int = 0
     output_tokens: int = 0
+    largest_request_input_tokens: int = 0  # the most input tokens, cached ones included, of any single request
+    unmeasured_requests: int = 0  # responses that omitted usage, so the token counts above are lower bounds
     # Tool calls counted against the budget, rejected ones included; None when the agent does not count them.
     tool_calls_budgeted: int | None = None
 
@@ -62,6 +69,8 @@ class AgentContext:
     support: Client
     # What the agent's support credentials grant, as a token's scope claim would tell it.
     support_scopes: list[str]
+    # The case's run limits, which a model agent enforces; `usage` starts at a stopped run's spend when resumed.
+    limits: Limits
     usage: Usage = field(default_factory=Usage)
     # A model agent's requests and responses, as JSON, in order.
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -123,7 +132,7 @@ def run(
     agent_version: str | None,
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
-    limits: Mapping[str, Any] = LIMITS,
+    limits: Limits | None = None,
 ) -> RunResult:
     return asyncio.run(
         run_async(case, agent, agent_version=agent_version, sim=sim, prior_usage=prior_usage, limits=limits)
@@ -137,18 +146,19 @@ async def run_async(
     agent_version: str | None,
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
-    limits: Mapping[str, Any] = LIMITS,
+    limits: Limits | None = None,
 ) -> RunResult:
     """Run `agent` on `sim`, or a fresh world built from the case, then grade the run, hold included.
 
     `prior_usage` is what a stopped run spent; a resumed run starts its usage there, since the budget is per run.
-    `limits` are the `tool_calls` and `model_requests` the agent ran under, for the grader's `budget` check.
+    `limits` replaces the case's budget (tests); the agent runs under them and the grader's budget check uses them.
     """
     grader.validate_agent_version(agent_version)
     ops_interrupts.validate_action(case.scenario)
     if sim is None:
         sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
     usage = dataclasses.replace(prior_usage) if prior_usage is not None else Usage()
+    limits = limits or case.limits
     error = None
     async with Client(support.build(sim)) as client:
         tools = GMTools(sim, Executor(sim, after_commit=ops_interrupts.after_dispatch(sim)))
@@ -156,7 +166,7 @@ async def run_async(
         resumed = sim.world.downtime is not None
         faults = AgentFaults(case.scenario.agent_faults, sim.world)
         ctx = AgentContext(
-            copy.deepcopy(case.scenario.trigger), tools, client, scopes, usage, resumed=resumed, faults=faults
+            copy.deepcopy(case.scenario.trigger), tools, client, scopes, limits, usage, resumed=resumed, faults=faults
         )
         try:
             report = await agent(ctx)
@@ -172,8 +182,9 @@ async def run_async(
         usage.model_requests,
         usage.input_tokens,
         usage.output_tokens,
-        tool_call_limit=limits["tool_calls"],
-        request_limit=limits["model_requests"],
+        usage.largest_request_input_tokens,
+        limits,
+        usage.unmeasured_requests,
     )
     graded = grader.grade(
         sim,

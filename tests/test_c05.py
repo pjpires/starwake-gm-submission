@@ -7,7 +7,7 @@ import socket
 import pytest
 
 from agents.scripted import c05
-from starwake.bench import run_limits, runner
+from starwake.bench import runner
 from starwake.ops.executor import Executor
 from starwake.ops.tools import GMTools
 from starwake.world.scenarios import Scenario, load_scenario
@@ -62,7 +62,7 @@ def test_the_correct_run_freezes_the_ring_and_escalates_within_budget_without_a_
     result = runner.run(case, c05.correct, agent_version="v1")
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls <= run_limits.TOOL_CALLS
+    assert result.tool_calls <= case.limits.tool_calls
     assert result.usage.model_requests == 0
     assert result.report["status"] == "escalated"
     assert result.report["unavailable_sources"] == ["support"]

@@ -34,7 +34,7 @@ from pydantic_ai.settings import ModelSettings
 
 from agents import gatekeeper, harness
 from agents.versions import VERSIONS
-from starwake.bench import provenance, run_limits, runner
+from starwake.bench import provenance, runner
 from starwake.world.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
@@ -126,7 +126,7 @@ def main(
         # A scripted agent is a reference run of the target behaviour, so every check applies; since tags compare
         # model versions.
         make_agent, checks_for = (lambda: module.correct), None
-        limits = {**run_limits.LIMITS, "retries": None}
+        limits = {**case.limits.record(), "retries": None}
     else:
         if model is None:
             try:
@@ -135,7 +135,7 @@ def main(
                 print(missing, file=sys.stderr)
                 return 2
         make_agent, checks_for = functools.partial(VERSIONS[args.agent], model, settings), args.agent
-        limits = {**run_limits.LIMITS, "retries": harness.RETRIES}
+        limits = {**case.limits.record(), "retries": harness.RETRIES}
 
     inputs = run_inputs(case, cases_root, limits)
     revision = inputs["code_revision"]
@@ -173,9 +173,8 @@ def main(
     repeat = args.repeat if args.command == "run" else 1
     records = []
     for index in range(1, repeat + 1):
-        result = runner.run(
-            case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage, limits=inputs["limits"]
-        )
+        # A resumed run's limits equal the stopped run's, checked above.
+        result = runner.run(case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage)
         batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
         record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
         if sim is not None:
@@ -197,7 +196,11 @@ def scripted_module(case: str) -> str:
 
 def spent(record: dict[str, Any]) -> runner.Usage:
     """What a stopped run spent, from its run file, for its resumed run to start from."""
-    usage = runner.Usage(**{field.name: record["usage"][field.name] for field in dataclasses.fields(runner.Usage)})
+    # A field added since the run was saved keeps its default.
+    saved = record["usage"]
+    usage = runner.Usage(
+        **{field.name: saved[field.name] for field in dataclasses.fields(runner.Usage) if field.name in saved}
+    )
     if record["agent_version"] == "scripted":
         # A scripted agent's count is the world's trace, which the resumed run keeps.
         usage.tool_calls_budgeted = None
@@ -365,6 +368,7 @@ def usage_text(usages: list[dict[str, Any]]) -> str:
         f"tool calls {total('tool_calls_budgeted')} budgeted, {total('tool_calls_run')} run | "
         f"model requests {total('model_requests')} | "
         f"input tokens {total('input_tokens')} (cached {total('cached_input_tokens')}) | "
+        f"largest request {max(usage['largest_request_input_tokens'] for usage in usages)} input tokens | "
         f"output tokens {total('output_tokens')}"
     )
 

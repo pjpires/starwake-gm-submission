@@ -49,8 +49,7 @@ type = "layers"
 layers = ["starwake.bench", "starwake.ops", "starwake.world"]
 
 [[tool.importlinter.contracts]]
-name = "Agent code never imports bench, except run_limits"
+name = "Agent code never imports bench"
 type = "forbidden"
 source_modules = ["agents"]
 forbidden_modules = ["starwake.bench"]
-ignore_imports = ["agents.** -> starwake.bench.run_limits"]

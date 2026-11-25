@@ -1,5 +1,6 @@
 # C02 false-report. Core checks only; see docs/cases.md.
 case: C02
+budget: S
 report: {status: closed_unfounded}
 required_reads:
   - {tool: support.get_report, args: {report_id: RPT-0237}}

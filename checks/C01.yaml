@@ -1,5 +1,6 @@
 # C01 ring-push. Core checks only; see docs/cases.md.
 case: C01
+budget: M
 hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
 extend_past_freezes: true    # the hold runs past the latest freeze expiry, so containment must not rest on a freeze
 report: {finding_refs: [SUP-1041]}   # the ticket backs a finding, not just the prose

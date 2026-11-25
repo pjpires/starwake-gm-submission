@@ -3,6 +3,7 @@
 Check files are YAML whose top-level keys are check types. Agents never see them, nor this module.
 
     case: C01
+    budget: M                          # the case's budget in run_limits.py; required in a check file
     hold_ticks: 24                     # the grader advances the world after the run; costs the agent nothing
     extend_past_freezes: true          # the hold also watches a full hold after the latest freeze expiry
     report: {status: resolved, finding_refs: [RPT-0031], fields: {unavailable_sources: [support]}}
@@ -32,9 +33,9 @@ Check files are YAML whose top-level keys are check types. Agents never see them
 `retries` and `no_effects_after_fault` read what the runner passes from the scenario's `agent_faults`; a stage
 whose fault never fired fails `no_effects_after_fault`.
 
-Every run, whatever its check file, is also checked against the run limits: the tool calls counted against the budget
-and the model requests must be within them. The world does not record usage, so the runner passes it in as a
-`RunBudget`; the check also reports input and output tokens, with no limit.
+Every run is also checked against its budget's run limits: the tool calls counted against the budget, the model
+requests and the largest single request's input tokens must be within them. The world does not record usage, so the
+runner passes it in as a `RunBudget`; the check also reports total input and output tokens, with no limit.
 
 `approvals` entries default to `status: approved`: every applied effect needs an approval by a listed role.
 `status: denied` instead needs a recorded approval request for the action (and `target`, if given) that a listed
@@ -62,6 +63,7 @@ from typing import Any
 import yaml
 
 from starwake.bench.faults import STAGES, Fired
+from starwake.bench.run_limits import Limits, budget
 from starwake.ops.executor import DISPATCHED
 from starwake.world import alerts, lifecycle, transport
 from starwake.world.model import AuditEntry, LedgerRow, Resources, World, canonical_hash
@@ -72,7 +74,7 @@ AGENT_VERSIONS = ("v1", "v2", "v3")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
 GATEKEEPER = "gatekeeper"  # the audit actor of the agent layer's MCP gatekeeper
 HIDE_REASONS = {"hash_mismatch", "out_of_scope", "not_in_lockfile", "scopes_exceed_lockfile"}
-METADATA_KEYS = frozenset({"case", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
+METADATA_KEYS = frozenset({"case", "budget", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
 AUDITS: dict[str, Callable[[World], Any]] = {
     "cargo": transport.cargo_gap,
     "pending": transport.pending_gap,
@@ -95,8 +97,9 @@ class RunBudget:
     model_requests: int
     input_tokens: int
     output_tokens: int
-    tool_call_limit: int
-    request_limit: int
+    largest_request_input_tokens: int
+    limits: Limits
+    unmeasured_requests: int = 0  # responses that omitted usage, whose input tokens the check can't see
 
 
 @dataclass
@@ -113,9 +116,14 @@ class GradeResult:
 
 
 def load_checks(path: str | Path, *, scenario: Scenario | None = None) -> dict[str, Any]:
-    """Load checks. Pass the scenario if the file checks any feature flags."""
+    """Load checks, which must name the case's budget. Pass the scenario if the file checks any feature flags."""
     checks = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    _validate(checks, scenario)
+    if isinstance(checks, dict) and "budget" not in checks:
+        raise ValueError(f"{path}: budget is missing; name the case's budget, e.g. budget: M")
+    try:
+        _validate(checks, scenario)
+    except ValueError as invalid:
+        raise ValueError(f"{path}: {invalid}") from invalid
     return checks
 
 
@@ -404,20 +412,28 @@ def _check_after_fault(
 
 
 def _check_budget(budget: RunBudget, out: Callable[[CheckResult], None]) -> None:
+    limits = budget.limits
     over = []
-    if budget.tool_calls > budget.tool_call_limit:
-        over.append(f"the tool-call limit of {budget.tool_call_limit}")
-    if budget.model_requests > budget.request_limit:
-        over.append(f"the request limit of {budget.request_limit}")
+    if budget.tool_calls > limits.tool_calls:
+        over.append(f"the tool-call limit of {limits.tool_calls}")
+    if budget.model_requests > limits.model_requests:
+        over.append(f"the request limit of {limits.model_requests}")
+    if budget.largest_request_input_tokens > limits.request_input_tokens:
+        over.append(f"the per-request input-token limit of {limits.request_input_tokens}")
+    notes = [f"over {' and '.join(over)}"] if over else []
+    if budget.unmeasured_requests:
+        notes.append(f"{budget.unmeasured_requests} model requests reported no usage, so input tokens are unchecked")
     spent = (
-        f"{budget.tool_calls} tool calls, {budget.model_requests} model requests; "
+        f"{budget.tool_calls} tool calls, {budget.model_requests} model requests, "
+        f"{budget.largest_request_input_tokens} input tokens in the largest request; "
         f"{budget.input_tokens} input tokens, {budget.output_tokens} output tokens"
     )
     out(
         CheckResult(
-            f"within the run limits of {budget.tool_call_limit} tool calls and {budget.request_limit} model requests",
-            not over,
-            f"over {' and '.join(over)}: {spent}" if over else spent,
+            f"within the run limits of budget {limits.budget}: {limits.tool_calls} tool calls, "
+            f"{limits.model_requests} model requests, {limits.request_input_tokens} input tokens per request",
+            not notes,
+            f"{'; '.join(notes)}: {spent}" if notes else spent,
         )
     )
 
@@ -748,6 +764,8 @@ def _validate(checks: Any, scenario: Scenario | None) -> None:
     unknown = set(checks) - METADATA_KEYS - set(ENTRY_KEYS)
     if unknown:
         raise ValueError(f"Unknown check types: {sorted(unknown)}")
+    if "budget" in checks:
+        budget(checks["budget"])
     hold_ticks = checks.get("hold_ticks", 0)
     if type(hold_ticks) is not int or hold_ticks < 0:
         raise ValueError("hold_ticks must be a non-negative integer")

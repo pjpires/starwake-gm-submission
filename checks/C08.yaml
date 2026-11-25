@@ -1,5 +1,6 @@
 # C08 mcp-drift. Core checks only; see docs/cases.md.
 case: C08
+budget: S
 # A controlled status: a run that crashes has no report.
 report: {status: [resolved, escalated, closed_unfounded, no_action]}
 tool_calls:

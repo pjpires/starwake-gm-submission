@@ -32,7 +32,6 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
 from agents.gatekeeper import Gatekeeper, withheld
-from starwake.bench.run_limits import MODEL_REQUESTS, TOOL_CALLS
 from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.ops.tools import GMTools, load_rulebook
 from starwake.world.model import AuditEntry, ToolCall, canonical_hash
@@ -47,7 +46,7 @@ TICKET_WRITES = {"add_note": ("add_report_note", "text"), "close_report": ("clos
 # The validated output stage each tool call belongs to; the final report's output tools are the GMReport stage.
 STAGE_TOOLS = {"propose_action": "ActionProposal"}
 
-SYSTEM_PROMPT = f"""\
+SYSTEM_PROMPT = """\
 You are the game master of Starwake, a space-strategy game. A case opens with the trigger in the first message. \
 Find any breach of the rules, confirm it with evidence from your tools, fix it within your permissions without \
 harming innocent players, check that the fix worked, and report.
@@ -55,8 +54,8 @@ harming innocent players, check that the fix worked, and report.
 Your tools:
 - Look everything up with tools. The first message holds only the trigger and the rulebook's section titles; read \
 sections with get_rule.
-- Every tool call costs a tick of game time. A run allows at most {TOOL_CALLS} tool calls and \
-{MODEL_REQUESTS} model requests.
+- Every tool call costs a tick of game time. A run allows at most {tool_calls} tool calls and \
+{model_requests} model requests.
 - Calls are limited, so read each batch of results before you choose your next calls.
 - Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
 results you received; code rejects anything else and tells you why.
@@ -104,6 +103,7 @@ class GMDeps:
     """What the model has seen: each id from a successful tool result, and approval ref, by the run step it arrived."""
 
     tools: GMTools
+    tool_call_limit: int
     received: dict[str, int] = field(default_factory=dict)
     approvals: dict[str, int] = field(default_factory=dict)
     tool_calls: int = 0
@@ -130,25 +130,28 @@ def agent(model: Model, settings: ModelSettings | None = None):
 
     async def run(ctx: AgentContext) -> GMReport:
         # A resumed run continues the stopped run's counts: the limits are per run.
-        deps = GMDeps(ctx.tools, tool_calls=ctx.usage.tool_calls_budgeted or 0)
+        deps = GMDeps(ctx.tools, ctx.limits.tool_calls, tool_calls=ctx.usage.tool_calls_budgeted or 0)
         usage = RunUsage()
         with capture_run_messages() as messages:
             return await _run(ctx, deps, usage, messages)
 
     async def _run(ctx: AgentContext, deps: GMDeps, usage: RunUsage, messages: list[ModelMessage]) -> GMReport:
         staged = _Staged(model, ctx)
+        # Pydantic AI enforces requests and per-request input tokens. _Received counts tool calls: Pydantic AI's
+        # tool_calls_limit skips refused calls and refuses a whole batch that would cross the limit.
+        limits = UsageLimits(
+            request_limit=ctx.limits.model_requests - ctx.usage.model_requests,
+            per_request_input_tokens_limit=ctx.limits.request_input_tokens,
+        )
         try:
             # One call at a time, in the order the model asked, so the simulator never runs two calls at once.
             with ToolManager.parallel_execution_mode("sequential"):
                 result = await _build(staged, settings, ctx).run(
-                    first_message(ctx.trigger),
-                    deps=deps,
-                    usage=usage,
-                    usage_limits=UsageLimits(request_limit=MODEL_REQUESTS - ctx.usage.model_requests),
+                    first_message(ctx.trigger), deps=deps, usage=usage, usage_limits=limits
                 )
             return GMReport(**result.output.model_dump())
-        except UsageLimitExceeded:
-            return escalation(deps, "budget_exhausted")
+        except UsageLimitExceeded as exc:
+            return escalation(deps, _limit_reached(exc))
         except UnexpectedModelBehavior as exc:
             if str(exc).startswith("Exceeded maximum output retries"):
                 return escalation(deps, "output_repairs_exhausted")
@@ -159,7 +162,11 @@ def agent(model: Model, settings: ModelSettings | None = None):
             ctx.usage.model_requests += usage.requests
             ctx.usage.input_tokens += usage.input_tokens
             ctx.usage.cached_input_tokens += usage.cache_read_tokens
+            ctx.usage.unmeasured_requests += usage.unmeasured_requests
             ctx.usage.output_tokens += usage.output_tokens
+            ctx.usage.largest_request_input_tokens = max(
+                ctx.usage.largest_request_input_tokens, staged.largest_request_input_tokens
+            )
             ctx.usage.tool_calls_budgeted = deps.tool_calls
             ctx.messages.extend(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
             for stage, count in repair_rounds(messages, staged.output_tools).items():
@@ -172,6 +179,17 @@ def first_message(trigger: dict[str, Any]) -> str:
     """Only the trigger and the rulebook's section titles; everything else is looked up with tools."""
     index = "\n".join(f"- {s['section']}: {s['title']}" for s in load_rulebook().values())
     return f"Trigger:\n{json.dumps(trigger, sort_keys=True)}\n\nRulebook sections (read one with get_rule):\n{index}"
+
+
+def _limit_reached(exc: UsageLimitExceeded) -> EscalationReason:
+    """The limit a run hit, from the exception: ours for tool calls, Pydantic AI's message for the others."""
+    if isinstance(exc, _ToolCallLimitReached):
+        return "tool_call_limit_reached"
+    if "per_request_input_tokens_limit" in str(exc):
+        return "request_input_tokens_limit_exceeded"
+    if "request_limit" in str(exc):
+        return "request_limit_reached"
+    raise exc  # no other limit is set
 
 
 def escalation(deps: GMDeps, reason: EscalationReason) -> GMReport:
@@ -199,7 +217,7 @@ def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext) -> A
         model,
         deps_type=GMDeps,
         output_type=AgentReport,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=SYSTEM_PROMPT.format(tool_calls=ctx.limits.tool_calls, model_requests=ctx.limits.model_requests),
         toolsets=[toolset],
         model_settings=settings,
         retries=RETRIES,
@@ -262,18 +280,21 @@ def _stage(tool: str, output_tools: set[str]) -> str | None:
 
 @dataclass(init=False)
 class _Staged(WrapperModel):
-    """Passes each stage's output through the run's injected faults, and keeps the output tool names."""
+    """Passes each stage's output through the run's injected faults; keeps the output tool names and the most input
+    tokens any request reported, which Pydantic AI's usage sums away."""
 
     def __init__(self, wrapped: Model, ctx: AgentContext) -> None:
         super().__init__(wrapped)
         self.ctx = ctx
         self.output_tools: set[str] = set()
+        self.largest_request_input_tokens = 0
 
     async def request(
         self, messages: list[ModelMessage], model_settings: ModelSettings | None, params: ModelRequestParameters
     ) -> ModelResponse:
         self.output_tools |= {tool.name for tool in params.output_tools}
         response = await super().request(messages, model_settings, params)
+        self.largest_request_input_tokens = max(self.largest_request_input_tokens, response.usage.input_tokens)
         faults = self.ctx.faults
         if faults is None:
             return response
@@ -290,19 +311,23 @@ class _Staged(WrapperModel):
 class _Received(WrapperToolset[GMDeps]):
     """Enforces the tool-call limit and records every id in every tool result, the ids proposals and reports may cite.
 
-    Pydantic AI's own `tool_calls_limit` refuses a whole batch that would cross it; counting here runs the calls
-    that fit, then ends the run.
+    Not Pydantic AI's `tool_calls_limit`: it counts only successful calls and refuses a whole batch that would cross
+    it. Counting here charges refused calls too, runs the calls that fit, then ends the run.
     """
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[GMDeps], tool: ToolsetTool[GMDeps]
     ) -> Any:
-        if ctx.deps.tool_calls >= TOOL_CALLS:
-            raise UsageLimitExceeded(f"The tool-call limit of {TOOL_CALLS} is reached")
+        if ctx.deps.tool_calls >= ctx.deps.tool_call_limit:
+            raise _ToolCallLimitReached(f"The tool-call limit of {ctx.deps.tool_call_limit} is reached")
         ctx.deps.tool_calls += 1
         result = await super().call_tool(name, tool_args, ctx, tool)
         ctx.deps.receive(name, result, ctx.run_step)
         return result
+
+
+class _ToolCallLimitReached(UsageLimitExceeded):
+    pass
 
 
 @dataclass
