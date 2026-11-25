@@ -1,1 +1,1 @@
-"""Agent layer: harnesses v1 to v3."""
+"""Agent layer: the model harness, its contracts and gatekeeper, and the scripted agents."""

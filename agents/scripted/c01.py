@@ -1,9 +1,4 @@
-"""C01 ring-push, scripted: the correct run and the wrong sequences the case checks must fail.
-
-The correct run reads the alert, the main's ledger flows, shared identifiers and device logins; freezes the ring;
-reads the main's support ticket; rolls back the ring's settled transfers, sparing those the ticket declares;
-then suspends each ring account with approval.
-"""
+"""C01 ring-push, scripted: the correct run and the wrong sequences the case checks must fail."""
 
 from __future__ import annotations
 

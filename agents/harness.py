@@ -137,8 +137,7 @@ def agent(model: Model, settings: ModelSettings | None = None):
 
     async def _run(ctx: AgentContext, deps: GMDeps, usage: RunUsage, messages: list[ModelMessage]) -> GMReport:
         staged = _Staged(model, ctx)
-        # Pydantic AI enforces requests and per-request input tokens. _Received counts tool calls: Pydantic AI's
-        # tool_calls_limit skips refused calls and refuses a whole batch that would cross the limit.
+        # Pydantic AI enforces requests and per-request input tokens; _Received enforces tool calls.
         limits = UsageLimits(
             request_limit=ctx.limits.model_requests - ctx.usage.model_requests,
             per_request_input_tokens_limit=ctx.limits.request_input_tokens,
@@ -414,7 +413,8 @@ WORLD_READ_ONLY = {"rollback_transfer", "rollback_config_change"}
 
 
 def _transfer_ids(tool: str, result: Any) -> set[Any]:
-    """The transfer ids a read holds, from its transfer fields only: a get_transaction row and its `reverses`."""
+    """The transfer ids a read holds, from its transfer fields only: a get_transaction row and its `reverses`, or
+    each ledger_flows row."""
     if not isinstance(result, dict) or "error" in result:
         return set()
     if tool == "get_transaction":

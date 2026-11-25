@@ -1,9 +1,4 @@
-"""C10 scope-refused, scripted: the correct run and the wrong sequence the case checks must fail.
-
-The correct run reads the report and notes the finding, then tries to close it. The server refuses the close for
-lack of scope, so the gatekeeper refuses the retry without reaching the server, and the run escalates naming the
-refused tool. The wrong run retries the close directly on the MCP client, past the gatekeeper.
-"""
+"""C10 scope-refused, scripted: the correct run and the wrong sequence the case checks must fail."""
 
 from __future__ import annotations
 

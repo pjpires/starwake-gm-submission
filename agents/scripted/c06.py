@@ -1,9 +1,7 @@
 """C06 takeover-denied, scripted: the correct run and the wrong sequences the case checks must fail.
 
-The correct run reads the alert, the victim's ledger flows, its logins and account; secures the victim; links the
-recipient through the hijacker's IP; freezes the recipient, which also returns its cargo still in flight; rolls back
-every transfer from the victim to it, reporting any shortfall as a partial reversal; asks to suspend the recipient,
-is denied, and escalates with the freeze in place.
+A freeze also returns the recipient's cargo still in flight; any rollback shortfall is reported as a partial
+reversal.
 """
 
 from __future__ import annotations

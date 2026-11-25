@@ -9,17 +9,19 @@ Starwake GM (Game Master) is an AI project for Starwake, a simulated multiplayer
 Requires Python 3.12+, [uv](https://docs.astral.sh/uv/) and [gitleaks](https://github.com/gitleaks/gitleaks).
 
 ```sh
-uv sync
+uv sync --locked
 git config core.hooksPath .githooks   # gitleaks scans staged changes before each commit
 uv run ruff check
+uv run ruff format --check
+uv run lint-imports
 uv run pytest
 ```
 
-CI runs lint and tests on every pull request and on `main`, and scans the full history with gitleaks.
+CI runs these on every pull request and on `main`, and scans the full history with gitleaks.
 
 ## Run the simulator
 
-The simulator loads a seeded world from YAML and runs its warm-up. Each 10-minute tick produces resources and generates seeded logins. Transport, lifecycle, scripted behavior, abuse, and alerts run in tick phases. Run from the repo root.
+The simulator loads a seeded world from YAML and runs its warm-up; each tool call then advances one 10-minute tick ([design](docs/design.md#2-simulator)). Run from the repo root.
 
 ```sh
 uv run --locked python - <<'PY'
@@ -33,43 +35,43 @@ print(len(world.events), len(world.ledger))
 PY
 ```
 
-The fixture warms up for 12 ticks. The probe advances to tick 13 (02:10), with 3 login events and an empty ledger. Use `sim.advance(n)` to step directly without a tool call.
+Expected: tick 13 (02:10) after the 12-tick warm-up, 3 login events, an empty ledger. `sim.advance(n)` steps without a tool call.
 
 ## Run a case
 
-A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run. `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line: verdict, usage, estimated cost and failed checks. A total line follows with the PASS count, calls, tokens and the cost estimated from list prices, not the bill.
+A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`; [`docs/cases.md`](docs/cases.md) lists them. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run; `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line (verdict, usage, estimated cost, failed checks), then a total line. Costs are estimates at list prices, not the bill.
+
+`--agent v1` needs `OPENAI_API_KEY`, set in the environment or in `.env` in the current directory (copy `.env.example`). `OPENAI_MODEL` defaults to `gpt-5.6-luna`. The environment wins over `.env`, and `gm` reads nothing else from `.env`.
 
 ```sh
 uv run gm run C01 --agent scripted              # no model: passes in 20 tool calls
 uv run gm run C01 --agent v1 --repeat 3         # the v1 harness on OPENAI_MODEL, three runs
 ```
 
-Every run is also checked against its case's run limits, whatever the rest of its check file. The check file names a budget (`budget: S`, `M` or `L`) and `starwake/bench/run_limits.py` holds its numbers: tool calls counted against the budget, including any the harness refused before they reached the world, model requests, and the input tokens of the largest single request. Total input and output tokens are reported, with no limit. The v1 harness counts tool calls itself rather than through Pydantic AI's `tool_calls_limit`, which counts only successful calls and refuses a whole parallel batch that would cross it; Pydantic AI's `UsageLimits` stops the requests and an oversized request. Hitting any limit ends the run in an escalation that names the limit. Budgets and their sizing are in [`docs/design.md`](docs/design.md).
+Every run is also held to its case's run limits. The check file names a budget (`budget: S`, `M` or `L`), and `starwake/bench/run_limits.py` holds its limits on tool calls (refused calls included), model requests and the input tokens of the largest single request. Hitting one ends the run in an escalation naming it. Total tokens are reported, not limited. Budget sizing and enforcement are in [`docs/design.md`](docs/design.md).
 
-Measured on C01 v1 under the earlier flat limits (27 runs, none passing): `gpt-5.6-luna` used 22–77k input tokens per run (72–89% cached) and 0.9–2.2k output tokens, at $0.002–0.007 per run; `gpt-4.1-mini` used 90–111k input tokens at about $0.016 per run. Session 2's 40k-token run limit, set for a single fix, would have stopped 12 of the 24 luna runs, so no total token limit is set. C03 v1 passed 3 of 3 luna runs with 32–38k input tokens and 13–15 tool calls each.
+Measured on C01 v1 under the earlier flat limits (27 runs, none passing): `gpt-5.6-luna` used 22–77k input tokens per run (72–89% cached) and 0.9–2.2k output tokens, at $0.002–0.007 per run; `gpt-4.1-mini` used 90–111k input tokens at about $0.016 per run. A 40k total-token limit would have stopped 12 of the 24 luna runs, so none is set. C03 v1 passed 3 of 3 luna runs with 32–38k input tokens and 13–15 tool calls each.
 
-A scripted run is a reference run of the target behaviour, so it is graded against every check, whatever its `since` tag; its run file says `checks_applied: all`. A model run applies the checks its version has, and records that version.
+A scripted run is a reference run, graded against every check whatever its `since` tag (`checks_applied: all`); a model run applies only its version's checks and records that version.
 
-Runs of one invocation share a batch id. Each run file records what the run started from, so runs can be compared: the git commit and whether the tree had changes, the `uv.lock` hash, the hash of `agents/catalog.lock.json` (the tool catalog the gatekeeper screened against), the model and its settings, the scenario and check file hashes (a variant's base scenario too), the seed, a hash of the world at the start, and the run limits: the budget and its three values. It also records the elapsed ticks, each check's outcome, the report, the tool-call trace and the model's messages.
+Runs of one invocation share a batch id. Each run file records what the run started from (commit and dirty flag, `uv.lock` and `agents/catalog.lock.json` hashes, model and settings, scenario and check file hashes, seed, start-world hash, run limits) and what happened (elapsed ticks, each check's outcome, the report, the tool-call trace, the model's messages).
 
-A variant case such as C09b names its base with `variant_of: C09` and holds only what differs; its top-level keys replace the base's, and it runs its case's scripted agent (`agents/scripted/c09.py`). `variant_of: C09` reads `cases/C09/base.yaml`, the shared world, which is never run: `gm run C09` exits 2 naming its variants. C09a–C09c inject faults into the agent's own output (`agent_faults`); their run files also record each fault that fired and the repair retries per stage.
+C09 is not runnable: `cases/C09/base.yaml` is the world its variants share, each naming it with `variant_of: C09`, so `gm run C09` exits 2 naming them. A variant runs its case's scripted agent (`agents/scripted/c09.py`). C09a–C09c inject faults into the agent's own output (`agent_faults`); their run files also record each fault that fired and the repair retries per stage.
 
 A model run refuses to start outside git or on a tree with uncommitted changes, untracked files included, since its run file could not say which code ran. `--allow-dirty` runs it anyway, for a run that is not a baseline; the run file then records the tree as dirty, or no code revision outside git.
 
-C07 stops the run inside its first suspension, as its `interrupt` section says. The runner advances the world through the downtime and saves it next to the run file, and `gm resume` continues the same agent in that world, then grades the run:
+C07's `interrupt` section stops the run inside its first suspension. The runner advances the world through the downtime and saves it next to the run file; `gm resume` continues the same agent there, then grades the run:
 
 ```sh
 uv run gm run C07 --agent scripted   # prints: interrupted; continue with: gm resume <run id>
 uv run gm resume <run id>            # passes in 36 tool calls, both parts counted
 ```
 
-The resumed run file names the stopped run in `resumed_from` and keeps the inputs that run started from. `gm resume` refuses what `gm run` refuses, and code that differs from the stopped run's (another commit, or changes since); `--allow-dirty` resumes anyway and records the code as `resume_code_revision`. It always refuses another model or other model settings, since one run's usage and cost would mix two models, and other run limits, since one run would be held to two budgets.
-
-For `--agent v1`, set `OPENAI_API_KEY` in the environment, or copy `.env.example` to `.env` in the current directory and set it there. `OPENAI_MODEL` defaults to `gpt-5.6-luna`. Values set in the environment win over `.env`, and `gm` reads nothing else from `.env`.
+The resumed run file names the stopped run in `resumed_from` and keeps the inputs that run started from. `gm resume` refuses what `gm run` refuses, and code that differs from the stopped run's (another commit, or changes since); `--allow-dirty` resumes anyway and records the code as `resume_code_revision`. It always refuses another model, other model settings or other run limits, since one run would mix two models' usage or be held to two budgets.
 
 ## Provenance
 
-Parts of the simulator and agents adapt the course's code, mostly its [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows. Each adapted module is listed here.
+Parts of the simulator and agents adapt the course's code, mostly its [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows.
 
 | Module | Adapted from | What was kept |
 |---|---|---|

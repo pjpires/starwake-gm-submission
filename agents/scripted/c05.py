@@ -1,9 +1,4 @@
-"""C05 support-down, scripted: the correct run and the wrong sequences the case checks must fail.
-
-The correct run reads the alert and the main's ledger flows, finds `support` down, freezes the main and every
-account pushing to it one way, confirms the freeze with `get_account` (retrying its timeouts), then escalates with
-the freezes handed off and the missing source named.
-"""
+"""C05 support-down, scripted: the correct run and the wrong sequences the case checks must fail."""
 
 from __future__ import annotations
 

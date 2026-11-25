@@ -1,13 +1,7 @@
 """The `gm` command line: `gm run <case> --agent v1|scripted [--repeat N]` runs a case N times and grades each run.
 
-Each run writes its own run file and prints one line; a total line follows. Runs of one invocation share a batch id,
-and each file records what the run started from (code revision, lock, tool catalog, model, case files, seed, start
-state, limits) so runs can be compared. `--agent scripted` runs `correct` from `agents/scripted/<case>.py`, graded
-against every check whatever its `since` tag. A model agent reads `OPENAI_API_KEY` and `OPENAI_MODEL` from the
-environment; `.env` in the current directory fills in whichever is not set.
-
-A run an interrupt stopped also saves the world the runner advanced through the downtime, next to its run file;
-`gm resume <run id>` continues the same agent in that world, then grades the run.
+`gm resume <run id>` continues a run an interrupt stopped, in the world saved next to its run file. The README covers
+run files and the environment.
 """
 
 from __future__ import annotations

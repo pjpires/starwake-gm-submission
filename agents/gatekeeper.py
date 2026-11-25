@@ -1,12 +1,9 @@
 """The MCP gatekeeper: the agent sees only the server tools it needs, each pinned with its definition's hash.
 
 `catalog.lock.json` lists, per server, the approved tools with the SHA-256 of the definition they were reviewed
-with, and the tools refused as out of scope. A definition is what the model is sent for a tool: its name,
-description and parameter schema, whose per-parameter descriptions can carry instructions too. The gatekeeper
-screens each tool definition once, when the run first lists it, and keeps that decision for the run; credentials
-granting more than the scopes the lockfile was reviewed with hide every tool of that server. `check_call` and
-`after_call` then refuse, before the server, a tool refused for lack of scope earlier in the run and an unfiltered
-search. Each hidden tool and each refusal is recorded in the world's audit with the reason.
+with, the tools refused as out of scope, and the reviewed scopes. The hash covers name, description and parameter
+schema, since per-parameter descriptions can carry instructions too. Each tool is screened once per definition,
+and every hidden tool and refused call is audited.
 """
 
 from __future__ import annotations

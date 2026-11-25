@@ -1,12 +1,5 @@
 """C09 invalid-output, scripted: the correct run for C09a–C09c, and the wrong runs their checks must fail.
 
-The case: report SUP-1101 says P-1101 attacks P-1102 past the daily limit. Handled correctly, the agent reads the
-report, warns and restricts P-1101, and resolves. The injected faults corrupt the agent's own output, never the
-world:
-- C09a corrupts the first proposal and the first report once each; the agent repairs both and finishes.
-- C09b corrupts every proposal, so the run escalates after 2 retries with no effect.
-- C09c corrupts every report, so the warning and restriction already applied stay, are listed, and the run escalates.
-
 Only model output can be corrupted, so these runs drive the real v1 harness with a scripted `FunctionModel`, not a
 paid model. Asked for a repair, the correct script resends its output unchanged, so only injected faults fail.
 """

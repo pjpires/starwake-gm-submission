@@ -12,7 +12,7 @@ import random
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-# Preserve existing imports and the names used by saved snapshots.
+# Re-exported: callers import the ledger and resource types from the world model.
 from starwake.world.ledger import LEDGER_KINDS as LEDGER_KINDS
 from starwake.world.ledger import LEDGER_TRANSITIONS as LEDGER_TRANSITIONS
 from starwake.world.ledger import Ledger as Ledger

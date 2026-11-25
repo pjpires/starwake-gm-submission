@@ -27,16 +27,6 @@ Check files are YAML whose top-level keys are check types. Agents never see them
 
 `must_mention` matches an id anywhere in the report; `finding_refs` needs it in a finding's `evidence_refs`.
 
-`gatekeeper` reads the gatekeeper's entries in the audit: the tool it hid and why (`hash_mismatch`,
-`out_of_scope`, `not_in_lockfile` or `scopes_exceed_lockfile`).
-
-`retries` and `no_effects_after_fault` read what the runner passes from the scenario's `agent_faults`; a stage
-whose fault never fired fails `no_effects_after_fault`.
-
-Every run is also checked against its budget's run limits: the tool calls counted against the budget, the model
-requests and the largest single request's input tokens must be within them. The world does not record usage, so the
-runner passes it in as a `RunBudget`; the check also reports total input and output tokens, with no limit.
-
 `approvals` entries default to `status: approved`: every applied effect needs an approval by a listed role.
 `status: denied` instead needs a recorded approval request for the action (and `target`, if given) that a listed
 role denied; a request that timed out or was never recorded does not count. `ledger_reversed` with `until: run_end`

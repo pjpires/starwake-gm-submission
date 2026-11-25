@@ -1,9 +1,4 @@
-"""C03 bashing, scripted: the correct run and the wrong sequences the case checks must fail.
-
-The correct run reads the victim's report and the attack-limit rule, counts each attacker's attacks per target
-on the report's calendar day, then warns and restricts every attacker above the limit, and watches the victim to
-confirm the attacks stopped.
-"""
+"""C03 bashing, scripted: the correct run and the wrong sequences the case checks must fail."""
 
 from __future__ import annotations
 

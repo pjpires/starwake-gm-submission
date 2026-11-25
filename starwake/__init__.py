@@ -1,1 +1,1 @@
-"""Starwake simulator: world, tick clock and executor."""
+"""Starwake: the simulated world, what agents act through, and the bench that runs and grades cases."""
