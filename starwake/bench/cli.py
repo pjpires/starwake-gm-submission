@@ -1,7 +1,7 @@
 """The `gm` command line: `gm run <case> --agent v1|scripted [--repeat N]` runs a case N times and grades each run.
 
-`gm resume <run id>` continues a run an interrupt stopped, in the world saved next to its run file. The README covers
-run files and the environment.
+`gm resume <run id>` continues a run an interrupt stopped, in the world saved next to its run file. `gm report`
+summarises run files as Markdown. The README covers run files and the environment.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pydantic_ai.settings import ModelSettings
 
 from agents import gatekeeper, harness
 from agents.versions import VERSIONS
-from starwake.bench import provenance, runner
+from starwake.bench import provenance, report, runner
 from starwake.world.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
@@ -68,7 +68,17 @@ def main(
         action="store_true",
         help="Resume on uncommitted changes, outside git or on other code than the stopped run's; recorded.",
     )
+    report_command = commands.add_parser("report", help="Summarise run files as Markdown, for a milestone's results.")
+    report_command.add_argument("paths", nargs="+", type=Path, help="Run files, or directories of them.")
+    report_command.add_argument("--title", required=True, help="The report's heading, e.g. 'm1 results'.")
     args = parser.parse_args(argv)
+    if args.command == "report":
+        try:
+            print(report.render(report.load(args.paths), args.title, estimated_cost, cases_root), end="")
+        except report.Mixed as mixed:
+            print(f"Cannot report these runs together: {mixed}", file=sys.stderr)
+            return 2
+        return 0
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
     sim = prior_usage = stopped_run = None

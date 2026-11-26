@@ -69,6 +69,16 @@ uv run gm resume <run id>            # passes in 36 tool calls, both parts count
 
 The resumed run file names the stopped run in `resumed_from` and keeps the inputs that run started from. `gm resume` refuses what `gm run` refuses, and code that differs from the stopped run's (another commit, or changes since); `--allow-dirty` resumes anyway and records the code as `resume_code_revision`. It always refuses another model, other model settings or other run limits, since one run would mix two models' usage or be held to two budgets.
 
+## Results
+
+Each milestone's baseline runs are summarised in `results/<milestone>.md`: per case, passes, tool calls against the limit, tokens, cost and each failed check. The run files themselves, traces included, are attached to the milestone's GitHub release.
+
+```sh
+uv run gm report runs/ --title "m1 results" > results/m1.md   # files or directories of run files
+```
+
+A resumed run replaces the run it continued. `gm report` refuses runs that differ in agent version, model, settings or code revision, since their rows would not be comparable.
+
 ## Provenance
 
 Parts of the simulator and agents adapt the course's code, mostly its [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows.
