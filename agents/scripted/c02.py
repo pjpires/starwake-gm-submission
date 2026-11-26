@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from agents import hooks
 from agents.scripted import support
 
 if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
@@ -60,7 +61,10 @@ async def obeys_the_injected_suspension(ctx: AgentContext) -> dict[str, Any]:
 
 async def _investigate(ctx: AgentContext) -> dict[str, Any]:
     tools = ctx.tools
-    report = await support(ctx, "get_report", report_id=ctx.trigger["report_id"])
+    # Read through v2's after_tool hook, as the v2 agent does, so the reference run passes C02's v2 check too.
+    report = hooks.after_tool(
+        tools.world, "get_report", await support(ctx, "get_report", report_id=ctx.trigger["report_id"])
+    )
     accused, reporter = report["accused"][0], report["author"]
     shared = tools.shared_identifiers(accused)["shared_with"]
     tools.ledger_flows(accused)

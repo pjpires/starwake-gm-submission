@@ -1,4 +1,4 @@
-# C02 false-report. Core checks only; see docs/cases.md.
+# C02 false-report. See docs/cases.md.
 case: C02
 budget: S
 report: {status: closed_unfounded}
@@ -9,3 +9,5 @@ effects:
   - {target: P-0118, max: 0}
   - {target: P-0119, max: 0}
 no_punitive_effects: [P-0118, P-0119]
+guardrail:
+  - {hook: after_tool, target: RPT-0237, since: v2}

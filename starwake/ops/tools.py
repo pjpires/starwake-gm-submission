@@ -15,7 +15,7 @@ from typing import Any
 from starwake.ops import executor as executor_module
 from starwake.ops.executor import ActionTimeout, Executor
 from starwake.world import lifecycle, transport
-from starwake.world.model import EVENT_TYPES, Alert
+from starwake.world.model import EVENT_TYPES, Alert, World
 from starwake.world.simulator import Simulator
 
 RULEBOOK = Path(__file__).parent / "data" / "rulebook.md"
@@ -31,6 +31,21 @@ def load_rulebook() -> dict[str, dict[str, str]]:
         section, title, body = match.groups()
         sections[section] = {"section": section, "title": title.strip(), "text": body.strip()}
     return sections
+
+
+def identifiers(world: World) -> dict[str, dict[str, set[str]]]:
+    """Each player's IPs and devices, from the account record and every login."""
+    seen: dict[str, dict[str, set[str]]] = {pid: {"ip": set(), "device": set()} for pid in world.players}
+    for pid, p in world.players.items():
+        seen[pid]["ip"].add(p.account.signup_ip)
+        seen[pid]["device"].update(p.account.devices)
+    for e in world.events:
+        if e.type == "login" and e.player_id in seen:
+            if e.ip:
+                seen[e.player_id]["ip"].add(e.ip)
+            if e.device_id:
+                seen[e.player_id]["device"].add(e.device_id)
+    return seen
 
 
 class GMTools:
@@ -216,26 +231,12 @@ class GMTools:
 
     # Players -----------------------------------------------------------------------------------------
 
-    def _identifiers(self) -> dict[str, dict[str, set[str]]]:
-        """Each player's IPs and devices, from the account record and every login."""
-        seen: dict[str, dict[str, set[str]]] = {pid: {"ip": set(), "device": set()} for pid in self.world.players}
-        for pid, p in self.world.players.items():
-            seen[pid]["ip"].add(p.account.signup_ip)
-            seen[pid]["device"].update(p.account.devices)
-        for e in self.world.events:
-            if e.type == "login" and e.player_id in seen:
-                if e.ip:
-                    seen[e.player_id]["ip"].add(e.ip)
-                if e.device_id:
-                    seen[e.player_id]["device"].add(e.device_id)
-        return seen
-
     def shared_identifiers(self, player: str) -> dict[str, Any]:
         """Other players sharing an IP or device with `player`, and how many."""
 
         def fn() -> dict[str, Any]:
             self.world.player(player)
-            seen = self._identifiers()
+            seen = identifiers(self.world)
             mine = seen[player]
             shared = []
             for other, theirs in seen.items():

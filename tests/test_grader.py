@@ -733,6 +733,28 @@ def test_gatekeeper_needs_the_tool_hidden_for_the_given_reason(hidden: tuple[str
     assert check.name == "gatekeeper hid support.get_report: hash_mismatch"
 
 
+def flag_guardrail(sim: Simulator, target: str) -> None:
+    sim.world.audit.append(
+        AuditEntry("GR-000001", sim.world.tick, "guardrail", "after_tool", target, {}, "flagged", "", False)
+    )
+
+
+@pytest.mark.parametrize(("target", "passed"), [("RPT-1", True), ("RPT-2", False)])
+def test_guardrail_matches_its_target_and_an_omitted_target_matches_any(target: str, passed: bool) -> None:
+    sim = make_sim(False)
+    flag_guardrail(sim, "RPT-1")
+    assert only(run(sim, {"guardrail": [{"hook": "after_tool", "target": target}]})).passed is passed
+    assert only(run(sim, {"guardrail": [{"hook": "after_tool"}]})).passed
+
+
+@pytest.mark.parametrize("target", [None, "", 7])
+def test_guardrail_target_must_be_a_non_empty_id_when_given(target: Any) -> None:
+    sim = make_sim(False)
+    flag_guardrail(sim, "RPT-1")
+    with pytest.raises(ValueError, match="guardrail: target"):
+        run(sim, {"guardrail": [{"hook": "after_tool", "target": target}]})
+
+
 def test_since_filters_checks_by_agent_version() -> None:
     sim = make_sim(False)
     checks = {

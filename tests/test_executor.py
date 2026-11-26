@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from starwake.ops.executor import ACTIONS, ActionTimeout, Executor, action_status
+from starwake.ops.executor import ACTIONS, AGENT_ROLE, ActionTimeout, Executor, action_status
 from starwake.world import transport
 from starwake.world.model import ConfigChange, Report, Resources
 from starwake.world.scenarios import Scenario, load_scenario
@@ -233,6 +233,24 @@ def test_tier_3_refused_with_denied_approval() -> None:
     approval = executor.request_approval("suspend_player", "P-0001", {}, "ops_lead", "remediation")
     result = executor.execute("suspend_player", "P-0001", {}, approval_ref=approval.approval_ref, **WHY)
     assert approval.status == "denied" and result["status"] == "refused"
+
+
+def test_no_agent_can_approve_its_own_request() -> None:
+    sim = make_sim(approver={"mode": "approve_all", "role": AGENT_ROLE})
+    executor = Executor(sim)
+    approval = executor.request_approval("suspend_player", "P-0001", {}, None, "agent")
+    result = executor.execute("suspend_player", "P-0001", {}, approval_ref=approval.approval_ref, **WHY)
+    assert approval.status == "denied" and "own request" in approval.detail
+    assert result["status"] == "refused" and not sim.world.player("P-0001").suspended
+
+
+def test_an_approval_recorded_as_given_by_the_agent_role_is_refused(sim: Simulator) -> None:
+    ref = approved(sim, "suspend_player", "P-0001")
+    forged = next(a for a in sim.world.approvals if a.approval_ref == ref)
+    forged.approver_role = AGENT_ROLE
+    result = Executor(sim).execute("suspend_player", "P-0001", {}, approval_ref=ref, **WHY)
+    assert result["status"] == "refused" and AGENT_ROLE in result["detail"]
+    assert not sim.world.player("P-0001").suspended
 
 
 # Simulated approver -------------------------------------------------------------------------------

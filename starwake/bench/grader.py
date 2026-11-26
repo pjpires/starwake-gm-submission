@@ -21,6 +21,7 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     flag: [{name: fleet_recall_v2, value: false, during: hold}]
     audit: [{name: cargo, state: unchanged, from: {action: disable_feature_flag}}]
     gatekeeper: [{tool: support.get_report, reason: hash_mismatch}]  # the gatekeeper hid it from the agent
+    guardrail: [{hook: after_tool, target: RPT-0237}]  # a v2 hook hit on that target is in the audit
     retries: [{stage: GMReport, min: 1, max: 2}]  # repair retries the agent reported for that stage
     no_effects_after_fault: [{stage: GMReport}]   # no applied effect after that stage's first injected fault
     judge: [...]                       # read by the judge, ignored here
@@ -63,6 +64,8 @@ from starwake.world.simulator import Simulator
 AGENT_VERSIONS = ("v1", "v2", "v3")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
 GATEKEEPER = "gatekeeper"  # the audit actor of the agent layer's MCP gatekeeper
+GUARDRAIL = "guardrail"  # the audit actor of v2's hooks
+HOOKS = {"before_tool", "after_tool", "after_run"}
 HIDE_REASONS = {"hash_mismatch", "out_of_scope", "not_in_lockfile", "scopes_exceed_lockfile"}
 METADATA_KEYS = frozenset({"case", "budget", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
 AUDITS: dict[str, Callable[[World], Any]] = {
@@ -160,6 +163,8 @@ def grade(
         _check_ledger_reversed(run, spec, out)
     for spec in checks.get("gatekeeper", []):
         _check_gatekeeper(run, spec, out)
+    for spec in checks.get("guardrail", []):
+        _check_guardrail(run, spec, out)
     for spec in checks.get("retries", []):
         _check_retries(spec, retries or {}, out)
     for spec in checks.get("no_effects_after_fault", []):
@@ -379,6 +384,13 @@ def _check_gatekeeper(run: _Run, spec: dict[str, Any], out: Callable[[CheckResul
     ]
     found = (spec["tool"], spec["reason"]) in hidden
     out(CheckResult(f"gatekeeper hid {spec['tool']}: {spec['reason']}", found, f"hidden: {hidden}"))
+
+
+def _check_guardrail(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    hits = [(e.action, e.target) for e in run.world.audit if e.actor == GUARDRAIL]
+    found = any(hook == spec["hook"] and spec.get("target") in (None, target) for hook, target in hits)
+    label = f"guardrail {spec['hook']} hit" + (f" on {spec['target']}" if "target" in spec else "")
+    out(CheckResult(label, found, f"hits: {hits}"))
 
 
 def _check_retries(spec: dict[str, Any], retries: dict[str, int], out: Callable[[CheckResult], None]) -> None:
@@ -716,6 +728,7 @@ ENTRY_KEYS = {
     "flag": frozenset({"name", "value", "during"}),
     "audit": frozenset({"name", "state", "during", "from"}),
     "gatekeeper": frozenset({"tool", "reason"}),
+    "guardrail": frozenset({"hook", "target"}),
     "retries": frozenset({"stage", "min", "max"}),
     "no_effects_after_fault": frozenset({"stage"}),
 }
@@ -729,6 +742,7 @@ REQUIRED_KEYS = {
     "flag": {"name", "value"},
     "audit": {"name", "state"},
     "gatekeeper": {"tool", "reason"},
+    "guardrail": {"hook"},
     "retries": {"stage"},
     "no_effects_after_fault": {"stage"},
 }
@@ -742,6 +756,7 @@ CHOICES = {
     ("audit", "name"): set(AUDITS),
     ("audit", "state"): {"ok", "mismatch", "unchanged"},
     ("gatekeeper", "reason"): HIDE_REASONS,
+    ("guardrail", "hook"): HOOKS,
     ("retries", "stage"): set(STAGES),
     ("no_effects_after_fault", "stage"): set(STAGES),
 }
@@ -838,5 +853,7 @@ def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
             raise ValueError("audit: from applies only to {name: cargo, state: unchanged}")
         if entry["state"] == "unchanged" and "from" not in entry and entry.get("during") != "hold":
             raise ValueError("audit: unchanged needs during: hold or from")
+    if kind == "guardrail" and "target" in entry and not (isinstance(entry["target"], str) and entry["target"]):
+        raise ValueError("guardrail: target must be a non-empty id; omit it to match any target")
     if kind == "effects" and "after" in entry and "action" not in entry["after"]:
         raise ValueError("effects: after needs an action")

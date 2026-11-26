@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+
 from agents import harness
 
-VERSIONS = {"v1": harness.agent}
+VERSIONS = {"v1": harness.agent, "v2": functools.partial(harness.agent, layers=True)}

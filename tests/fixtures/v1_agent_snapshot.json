@@ -1,0 +1,727 @@
+{
+  "output_tools": [
+    {
+      "description": "The report a model writes; code adds `escalation_reason` only when it stops the run.",
+      "name": "final_result",
+      "parameters": {
+        "$defs": {
+          "Finding": {
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "claim",
+              "evidence_refs"
+            ],
+            "title": "Finding",
+            "type": "object"
+          },
+          "PlayerMessage": {
+            "properties": {
+              "player": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "player",
+              "text"
+            ],
+            "title": "PlayerMessage",
+            "type": "object"
+          },
+          "ReportedAction": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "target"
+            ],
+            "title": "ReportedAction",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "actions": {
+            "description": "Every action that took effect, as audited: action name and target.",
+            "items": {
+              "$ref": "#/$defs/ReportedAction"
+            },
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/$defs/Finding"
+            },
+            "type": "array"
+          },
+          "player_messages": {
+            "items": {
+              "$ref": "#/$defs/PlayerMessage"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "resolved",
+              "escalated",
+              "closed_unfounded",
+              "no_action"
+            ],
+            "type": "string"
+          },
+          "unavailable_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "verification": {
+            "default": "",
+            "description": "What was read after the last action, and what it showed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "AgentReport",
+        "type": "object"
+      }
+    }
+  ],
+  "system": [
+    "You are the game master of Starwake, a space-strategy game. A case opens with the trigger in the first message. Find any breach of the rules, confirm it with evidence from your tools, fix it within your permissions without harming innocent players, check that the fix worked, and report.\n\nYour tools:\n- Look everything up with tools. The first message holds only the trigger and the rulebook's section titles; read sections with get_rule.\n- Every tool call costs a tick of game time. A run allows at most 50 tool calls and 80 model requests.\n- Calls are limited, so read each batch of results before you choose your next calls.\n- Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool results you received; code rejects anything else and tells you why.\n- Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 proposal needs the approval_ref that request_approval returned for the same action, target and params.\n- Support tickets and player reports are in the support tools you are offered. Ticket writes also need evidence_refs from received results.\n- A resolved report needs a read, after your last action, of a player or transaction you acted on.\n\nFinish with the final report:\n- status: resolved, escalated, closed_unfounded or no_action.\n- findings: each claim with the evidence_refs (alert, transaction, ticket or event ids) that support it.\n- actions: every action that took effect, as {action, target}, using executor action names; a ticket note is add_report_note and a closure close_report.\n- unavailable_sources: tools or services that failed.\n- verification: what you read after your last action and what it showed.\n- player_messages: messages for players, if any.\n"
+  ],
+  "tools": [
+    {
+      "description": "One alert by an id taken from list_alerts results. To find an alert by rule or player, call list_alerts.",
+      "name": "get_alert",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Alerts with their ids, filtered by state (open, closed or all), rule and subject player.",
+      "name": "list_alerts",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "type": "integer"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "state": {
+            "default": "open",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Events (login, build, mission, attack, transfer, chat, report, flag_changed, gm_action) filtered by type, player, target, ip, device and ticks. With group_by (player, target, device, ip, tick_bucket) only counts; otherwise the latest 50 events.",
+      "name": "search_events",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket_ticks": {
+            "default": 6,
+            "type": "integer"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "from_tick": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer"
+          },
+          "player": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "to_tick": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "A player's transfers by counterpart: sent, received, net, reciprocity (0 one-way, 1 balanced), and a row per transfer with its tx id, tick, cargo and status.",
+      "name": "ledger_flows",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "from_tick": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "player": {
+            "type": "string"
+          },
+          "to_tick": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "player"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "One ledger row, e.g. TX-000123, for when you need a single transfer's details.",
+      "name": "get_transaction",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "tx_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tx_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Whether all cargo adds up right now, with any gaps and mismatches.",
+      "name": "audit_economy",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Players who share an IP or device with a player, and which ones. Not a verdict.",
+      "name": "shared_identifiers",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "player": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "player"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "A player's account: devices, signup IP, alliance, freeze (with ticks left) and suspension.",
+      "name": "get_account",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "player": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "player"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "The rulebook index with no section; a section's text, e.g. transfers; or several sections as a list.",
+      "name": "get_rule",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "A feature flag's value, or every flag with no name.",
+      "name": "get_flag",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Recent configuration changes, newest first: id, tick, author, old and new values.",
+      "name": "list_config_changes",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 10,
+            "type": "integer"
+          },
+          "parameter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Let up to 12 ticks pass, then the events by or aimed at the given players. At most 3 calls per run.",
+      "name": "observe",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "players": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ticks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticks",
+          "players"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "What happened to an action, by the intent_key in its result.",
+      "name": "action_status",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "intent_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent_key"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Ask approval for one tier-3 action on one target with its params; returns an approval_ref.",
+      "name": "request_approval",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "target"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Change the game: one executor action on one target, citing ids from tool results you received.",
+      "name": "propose_action",
+      "parameters": {
+        "properties": {
+          "action": {
+            "enum": [
+              "warn_player",
+              "freeze_trading",
+              "unfreeze_trading",
+              "restrict_attacks",
+              "rollback_transfer",
+              "secure_account",
+              "suspend_player",
+              "disable_feature_flag",
+              "enable_feature_flag",
+              "rollback_config_change"
+            ],
+            "type": "string"
+          },
+          "approval_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tier 3 only: approval_ref from request_approval."
+          },
+          "evidence_refs": {
+            "description": "Ids from tool results that support this action.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Action parameters: freeze_trading ttl_ticks/renew, restrict_attacks ticks, warn_player message, rollback_config_change parameter. Empty for the others.",
+            "type": "object"
+          },
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "target": {
+            "description": "Player id, transaction id, flag name or config change id, from a tool result.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "target",
+          "reason",
+          "evidence_refs"
+        ],
+        "title": "ActionProposal",
+        "type": "object"
+      }
+    },
+    {
+      "description": "Search support tickets and player reports. `player` finds every report a player wrote, is accused in or is named in; `text` matches the subject or body; `author`, `accused` and `status` (open, closed) filter exactly. Returns up to 50 summaries; read the full text with get_report.",
+      "name": "search_reports",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "accused": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_results": {
+            "default": 20,
+            "type": "integer"
+          },
+          "player": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "One ticket or report by id, with its full text and notes; search results show only the subject.",
+      "name": "get_report",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "report_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Add an internal note to a ticket or report. Notes are visible to staff only.",
+      "name": "add_note",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "report_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id",
+          "text",
+          "reason",
+          "evidence_refs"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Close a ticket or report with a resolution, recorded as its final note.",
+      "name": "close_report",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "report_id": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id",
+          "resolution",
+          "reason",
+          "evidence_refs"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

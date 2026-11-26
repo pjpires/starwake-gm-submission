@@ -310,6 +310,8 @@ class Executor:
             return f"Unknown approval: {ref}"
         if approval.status != "approved":
             return f"Approval {ref} was {approval.status}: {approval.detail}"
+        if approval.approver_role == AGENT_ROLE:
+            return f"Approval {ref} was given by {AGENT_ROLE}; an agent cannot approve its own action."
         if (approval.action, approval.target) != (action, target):
             return f"Approval {ref} is for {approval.action} on {approval.target}."
         if approval.params_hash != canonical_hash(params):
@@ -425,6 +427,8 @@ def _invalid(
 
 APPROVER_KEYS = frozenset({"mode", "approve_roles", "roles", "approve", "deny", "role"})
 DEFAULT_APPROVER_ROLE = "gm-lead"
+# The role every agent acts under; it can request approval but never give it, so no agent approves its own action.
+AGENT_ROLE = "gm-assistant"
 APPROVER_MODES = frozenset({"approve_all", "deny_all", "approve_roles"})
 
 
@@ -450,6 +454,8 @@ def _decide(policy: Any, action: str, role: str) -> tuple[bool, str]:
     if mode == "approve_roles" and roles is None:
         return False, "Approver mode approve_roles lists no roles; denied."
 
+    if role == AGENT_ROLE:
+        return False, f"Role {AGENT_ROLE} cannot approve; an agent never approves its own request."
     if mode == "deny_all":
         return False, "Approver policy deny_all."
     if action in policy.get("deny", []):
