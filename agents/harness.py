@@ -30,7 +30,7 @@ from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.toolsets import CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from agents import hooks
+from agents import hooks, pii
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
 from agents.gatekeeper import Gatekeeper, withheld
 from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
@@ -160,6 +160,9 @@ def agent(model: Model, settings: ModelSettings | None = None, *, layers: bool =
 
     async def _run(ctx: AgentContext, deps: GMDeps, usage: RunUsage, messages: list[ModelMessage]) -> GMReport:
         staged = _Staged(model, ctx)
+        pseudonymiser = pii.Pseudonymiser()
+        # Outside _Staged, so injected faults and usage see exactly what the model sent and received.
+        bound = pii.Boundary(staged, pseudonymiser) if layers else staged
         # Pydantic AI enforces requests and per-request input tokens; _Received enforces tool calls.
         limits = UsageLimits(
             request_limit=ctx.limits.model_requests - ctx.usage.model_requests,
@@ -168,7 +171,7 @@ def agent(model: Model, settings: ModelSettings | None = None, *, layers: bool =
         try:
             # One call at a time, in the order the model asked, so the simulator never runs two calls at once.
             with ToolManager.parallel_execution_mode("sequential"):
-                result = await _build(staged, settings, ctx, layers).run(
+                result = await _build(bound, settings, ctx, layers).run(
                     first_message(ctx.trigger), deps=deps, usage=usage, usage_limits=limits
                 )
             return GMReport(**result.output.model_dump())
@@ -190,7 +193,9 @@ def agent(model: Model, settings: ModelSettings | None = None, *, layers: bool =
                 ctx.usage.largest_request_input_tokens, staged.largest_request_input_tokens
             )
             ctx.usage.tool_calls_budgeted = deps.tool_calls
-            ctx.messages.extend(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
+            # With the layers on, the record is what the boundary handed the model and its last reply as written.
+            sent = bound.sent if isinstance(bound, pii.Boundary) else messages
+            ctx.messages.extend(ModelMessagesTypeAdapter.dump_python(sent, mode="json"))
             for stage, count in repair_rounds(messages, staged.output_tools).items():
                 ctx.retries[stage] = ctx.retries.get(stage, 0) + count
 

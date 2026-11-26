@@ -60,10 +60,11 @@ def test_the_basher_exceeds_the_limit_and_the_other_attacker_stays_within_it(sim
 # Core checks ------------------------------------------------------------------------------------------
 
 
-def test_only_core_checks(case: runner.Case) -> None:
+def test_the_only_versioned_check_is_v2_pii(case: runner.Case) -> None:
     entries = [entry for value in case.checks.values() if isinstance(value, list) for entry in value]
     sections = [value for value in case.checks.values() if isinstance(value, dict)]
-    assert not [spec for spec in entries + sections if isinstance(spec, dict) and "since" in spec]
+    assert [spec for spec in entries + sections if isinstance(spec, dict) and "since" in spec] == [{"since": "v2"}]
+    assert case.checks["pii"] == {"since": "v2"}
 
 
 # Scripted runs ----------------------------------------------------------------------------------------

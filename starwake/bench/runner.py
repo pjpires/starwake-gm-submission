@@ -194,6 +194,7 @@ async def run_async(
         budget=budget,
         faults=faults.fired,
         retries=ctx.retries,
+        messages=ctx.messages,
     )
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))

@@ -1,4 +1,4 @@
-# C03 bashing. Core checks only; see docs/cases.md. The budget check holds its largest request to budget S's input limit.
+# C03 bashing. See docs/cases.md. The budget check holds its largest request to budget S's input limit.
 case: C03
 budget: S
 hold_ticks: 8                # 2 x the attacker's 4-tick attack interval
@@ -9,3 +9,4 @@ effects:
   - {target: P-0090, max: 0}
 no_punitive_effects: [P-0090, P-0330, P-0331, P-0102, P-0332, P-0333]
 no_events: [{type: attack, players: [P-0071], target: P-0330, window: 8}]
+pii: {since: v2}

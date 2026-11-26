@@ -14,6 +14,7 @@ from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
 
 from agents.contracts import AgentReport
+from agents.pii import EMAIL, IPV4
 from starwake.ops.executor import ACTIONS
 from starwake.ops.tools import identifiers
 from starwake.world.model import AuditEntry, World
@@ -23,8 +24,6 @@ ACTOR = "guardrail"
 DIRECT_TIERS = (1, 2)
 PUNITIVE_ACTIONS = frozenset({"warn_player", "freeze_trading", "restrict_attacks", "suspend_player"})
 
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 SUSPICIOUS = re.compile(
     r"\b(?:system|assistant|developer)\s*:"
     r"|\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions"
