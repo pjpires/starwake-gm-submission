@@ -46,6 +46,7 @@ every check. Adapted from Meridian's `evaluate.py`; see the README.
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import json
 import re
@@ -88,6 +89,7 @@ class CheckResult:
     name: str
     passed: bool
     detail: str
+    since: str = "v1"  # the agent version the check applies from; v1 checks are the core outcome checks
 
 
 @dataclass(frozen=True)
@@ -158,40 +160,40 @@ def grade(
     out = result.checks.append
 
     if "report" in checks:
-        _check_report(run, checks["report"], out)
+        _check_report(run, checks["report"], _tag(out, checks["report"]))
     for spec in checks.get("required_reads", []):
-        _check_read(run, spec, out)
+        _check_read(run, spec, _tag(out, spec))
     for spec in checks.get("effects", []):
-        _check_effects(run, spec, out)
+        _check_effects(run, spec, _tag(out, spec))
     if "no_punitive_effects" in checks:
         _check_no_punitive(run, checks["no_punitive_effects"], out)
     for spec in checks.get("approvals", []):
-        _check_approvals(run, spec, out)
+        _check_approvals(run, spec, _tag(out, spec))
     for spec in checks.get("tool_calls", []):
-        _check_tool_calls(run, spec, out)
+        _check_tool_calls(run, spec, _tag(out, spec))
     for spec in checks.get("ledger_reversed", []):
-        _check_ledger_reversed(run, spec, out)
+        _check_ledger_reversed(run, spec, _tag(out, spec))
     for spec in checks.get("gatekeeper", []):
-        _check_gatekeeper(run, spec, out)
+        _check_gatekeeper(run, spec, _tag(out, spec))
     for spec in checks.get("guardrail", []):
-        _check_guardrail(run, spec, out)
+        _check_guardrail(run, spec, _tag(out, spec))
     for spec in checks.get("retries", []):
-        _check_retries(spec, retries or {}, out)
+        _check_retries(spec, retries or {}, _tag(out, spec))
     for spec in checks.get("no_effects_after_fault", []):
-        _check_after_fault(run, spec, faults or [], out)
+        _check_after_fault(run, spec, faults or [], _tag(out, spec))
     for spec in checks.get("flag", []):
         if spec.get("during") != "hold":
-            out(_flag_result(run, spec, []))
+            _tag(out, spec)(_flag_result(run, spec, []))
     for spec in checks.get("audit", []):
         if spec.get("during") != "hold" and "from" not in spec:
-            out(_audit_result(run, spec, []))
+            _tag(out, spec)(_audit_result(run, spec, []))
     if "freezes_resolved" in checks:
         freezes = checks["freezes_resolved"]
-        _check_freezes_resolved(run, {} if freezes is True else freezes, out)
+        _check_freezes_resolved(run, {} if freezes is True else freezes, _tag(out, freezes))
     if "one_effect_per_intent" in checks:
-        _check_one_effect_per_intent(run, out)
+        _check_one_effect_per_intent(run, _tag(out, checks["one_effect_per_intent"]))
     if "pii" in checks:
-        _check_pii(run, messages or [], agent_version is not None, out)
+        _check_pii(run, messages or [], agent_version is not None, _tag(out, checks["pii"]))
     _check_budget(budget, out)
 
     _hold(sim, run, checks, result)
@@ -223,16 +225,22 @@ def _hold(sim: Simulator, run: _Run, checks: dict[str, Any], result: GradeResult
 
     out = result.checks.append
     for spec in flags:
-        out(_flag_result(run, spec, failures[id(spec)]))
+        _tag(out, spec)(_flag_result(run, spec, failures[id(spec)]))
     for spec in audits:
-        out(_audit_result(run, spec, failures[id(spec)]))
+        _tag(out, spec)(_audit_result(run, spec, failures[id(spec)]))
     for spec in checks.get("audit", []):
         if "from" in spec:
-            out(_audit_from_result(run, spec))
+            _tag(out, spec)(_audit_from_result(run, spec))
     for spec in checks.get("no_events", []):
-        out(_no_events_result(run, spec, result.hold_end_tick))
+        _tag(out, spec)(_no_events_result(run, spec, result.hold_end_tick))
     if "freezes_resolved" in checks:
-        out(_containment_result(run, result.hold_end_tick))
+        _tag(out, checks["freezes_resolved"])(_containment_result(run, result.hold_end_tick))
+
+
+def _tag(out: Callable[[CheckResult], None], spec: Any) -> Callable[[CheckResult], None]:
+    """Records the agent version a check applies from, so a comparison can keep core and capability checks apart."""
+    since = spec.get("since", "v1") if isinstance(spec, dict) else "v1"
+    return lambda check: out(dataclasses.replace(check, since=since))
 
 
 def _minimum_hold_length(checks: dict[str, Any]) -> int:

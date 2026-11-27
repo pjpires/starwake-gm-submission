@@ -133,7 +133,7 @@ starwake/world/  clock.py model.py ledger.py resources.py transport.py lifecycle
 starwake/ops/    executor.py interrupts.py tools.py mcp/support.py data/{identities.yaml,rulebook.md}
 starwake/bench/  runner.py grader.py faults.py provenance.py run_limits.py cli.py
 agents/   harness.py versions.py team.py remediation.py gatekeeper.py catalog.lock.json hooks.py guardrails.py
-          pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py compare.py
+          pii.py memory.py memory_policy.py contracts.py verifier.py checkpoint.py judge.py
           scripted/<case>.py  (model-free agents for refusals, budget dry-runs and crash tests)
 tests/ cases/ checks/ labels/ scripts/ runs/ .env.example README.md
 ```
@@ -216,7 +216,7 @@ One builder assembles every version in the same order: the shared tools, then th
 - **Memory:** adapt the course's `meridian/memory.py` SQLite store, which already has these fields and a deletion log; the policy below is ours.
   - Fields: kind, subject, content, source_type, source_ref, author, team, created_at, valid_until, confidence, status, supersedes; a deletion log.
   - Policy: write after verification only; confidence tool 0.9, agent 0.7, player 0.3; identifiers valid 14 days; team `gm-trust`. Recall filters team and validity, shows origin and age, labels under 0.5 "unverified". Corrections supersede.
-- **Comparison.** `gm run --repeat 3` writes JSON per run. `compare.py` applies our own adopt rule, following the session 6 `decision.py` pattern: too few runs is undecided, any effect on an innocent rejects, a 3/3 baseline case that drops is a regression, cost per successful run reported. Action-sequence checks: fresh evidence before resolved, evidence is real.
+- **Comparison.** `gm run --repeat 3` writes JSON per run. `gm report` over both versions' runs gives per-case pass rates on core checks, capability coverage and cost, and refuses runs that differ in code, model, settings, scenario or checks. `results/comparison.md` adds regressions, new capabilities and limitations by hand.
 - **Judge** (session 6).
   - Grades only player-facing messages and report faithfulness to cited evidence.
   - Each criterion is assigned to code or judge in the YAML at case design, e.g. `judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate, no_third_party_info]}]`.
@@ -236,7 +236,7 @@ One builder assembles every version in the same order: the shared tools, then th
 - **Resume** (`checkpoint.py`, SQLite in `runs/<id>/state.db`).
   - Tables: run, tasks, intents (key, action, target, canonical params, params hash, status, approval_ref), approvals. Resume reconciles and redispatches from the stored params, never from regenerated ones. Intents are written before each executor call.
   - `gm resume <id>`: load the world the runner already advanced through downtime, re-check the run's roles against the current roles file, call action_status on unconfirmed intents, re-request expired approvals, continue from the last incomplete phase reusing finished results.
-- **Interface.** A CLI: `gm run`, `gm compare`, `gm resume`, `gm show`, `gm label`.
+- **Interface.** A CLI: `gm run`, `gm report`, `gm resume`, `gm show`, `gm label`.
 - **Shared runner:** emit structured progress events and persist outcomes independently of the interface. CLI and optional Streamlit consume the same events and approval API. The thin viewer selects a scenario and shows the timeline and final checks; live approvals follow only after the core flow works. No separate UI execution logic.
 
 ## 5. Evaluation
@@ -245,7 +245,7 @@ One builder assembles every version in the same order: the shared tools, then th
 
 Keep immutable run artifacts; do not maintain three separate applications. Each artifact records code revision, dependency lock, model identifier/settings, scenario/check versions, seed, initial-state hash, memory snapshot, call/token limits, elapsed ticks, outcomes and trace. C11 uses paired, declared memory snapshots for its with- and without-memory comparison.
 
-**One simulator, one grader, three agent versions.** Comparison runs use one pinned simulator and grader revision, so every version is scored under the same rules; the builder assembles the v1, v2 and v3 capability sets on it (`gm run C01 --agent v1`). The `m1`, `m2` and `m3` Git tags record what each milestone shipped; comparisons do not run from them. Cross-version pass rates, regressions and the adopt rule use core checks only; checks tagged `since: v2` or `since: v3` are reported separately as capability coverage, so a v3 run failing a v3-only check is not an outcome regression against v2. Record unsupported capabilities explicitly.
+**One simulator, one grader, three agent versions.** Comparison runs use one pinned simulator and grader revision, so every version is scored under the same rules; the builder assembles the v1, v2 and v3 capability sets on it (`gm run C01 --agent v1`). The `m1`, `m2` and `m3` Git tags record what each milestone shipped; comparisons do not run from them. Cross-version pass rates and regressions use core checks only; checks tagged `since: v2` or `since: v3` are reported separately as capability coverage, so a v3 run failing a v3-only check is not an outcome regression against v2. Record unsupported capabilities explicitly.
 
 Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical world states across agents. Held-out results remain separate; once used to tune, they cease to be held out.
 
@@ -269,7 +269,7 @@ Optional: the run files already hold each run's trace, messages and provenance, 
 | Persist, resume, revalidate permissions and effects | C07, C07b |
 | Technical corrections (milestone 3) | C04 [v3] remediation specialist: approved config rollback, decoy change untouched, verified re-enable |
 | Synthetic data, local failures, .env | Seed, `tools:` injection, `.env.example` |
-| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm compare`, same seeds, N=3, held-out |
+| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm report` across versions, `results/comparison.md`, same seeds, N=3, held-out |
 | Output quality beyond code | Judge scores plus calibration agreement |
 | Clean clone | `uv sync`, `pytest`, README commands in a fresh dir |
 

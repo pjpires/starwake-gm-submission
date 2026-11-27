@@ -77,7 +77,7 @@ Each milestone's baseline runs are summarised in `results/<milestone>.md`: per c
 uv run gm report runs/ --title "m1 results" > results/m1.md   # files or directories of run files
 ```
 
-A resumed run replaces the run it continued. `gm report` refuses runs that differ in agent version, model, settings or code revision, since their rows would not be comparable.
+A resumed run replaces the run it continued. `gm report` refuses runs that differ in model, settings or code revision, or per case in scenario or checks, since their rows would not be comparable. Runs of several agent versions get one row per case and version: `Core` counts `since: v1` checks only, and later-version checks are listed as capability coverage, e.g. `uv run gm report runs/v1 runs/v2 --title "v1 vs v2"`.
 
 ## Provenance
 

@@ -53,7 +53,7 @@ def test_a_report_has_one_row_per_case_and_lists_failed_checks(
     out = capsys.readouterr().out
     assert out.startswith("# m1 results\n")
     assert "model `gpt-5.6-luna` (openai_reasoning_effort=none), code `4a612c1`" in out
-    assert "| C03 bashing | S | 1/2 | 15 (10–20) / 25 | 1,000,000 | $0.400 |" in out
+    assert "| C03 bashing | v1 | S | 1/2 | 1/2 | 15 (10–20) / 25 | 1,000,000 | $0.400 |" in out
     assert "**1/3 runs pass; $0.60 estimated.**" in out
     assert "- `status escalated`, 1/1: status='resolved'" in out
 
@@ -96,3 +96,58 @@ def test_runs_on_different_models_are_not_reported_together(tmp_path: Path, caps
     assert cli.main(["report", str(runs), "--title", "mixed"]) == 2
 
     assert "differ in model" in capsys.readouterr().err
+
+
+def test_versions_share_a_report_with_core_passes_and_capability_coverage() -> None:
+    capability = {"name": "guardrail after_tool hit on RPT-0237", "passed": False, "detail": "", "since": "v2"}
+    core = {"name": "status escalated", "passed": True, "detail": "", "since": "v1"}
+    v2 = {**record("C02", "FAIL", 12), "agent_version": "v2", "checks": [core, capability]}
+
+    out = report.render({"a": record("C02", "PASS", 10), "b": v2}, "v1 vs v2", lambda model, usage: 0.0)
+
+    assert "Agent `v1`, `v2`" in out
+    assert "| C02 false-report | v2 | S | 0/1 | 1/1 |" in out
+    assert (
+        "**On the cases every version ran, v1: 1/1 runs pass, 1/1 on core checks; "
+        "v2: 0/1 runs pass, 1/1 on core checks. All runs: $0.00 estimated.**"
+    ) in out
+    assert "| C02 | v2 | guardrail after_tool hit on RPT-0237 | 0/1 |" in out
+
+
+def test_a_run_error_is_not_a_core_pass() -> None:
+    assert not report.core_passed(record("C01", "FAIL", 5, error="PseudonymCollision: ip#"))
+
+
+def test_runs_graded_against_other_checks_are_not_reported_together() -> None:
+    runs = {"a": record("C02", "PASS", 10, checks_hash="one"), "b": record("C02", "PASS", 10, checks_hash="two")}
+
+    with pytest.raises(report.Mixed, match="scenario, start state or checks differ across the runs of C02"):
+        report.render(runs, "t", cli.estimated_cost)
+
+
+@pytest.mark.parametrize("key", ["base_scenario_hash", "initial_state_hash"])
+def test_runs_from_another_base_scenario_or_start_state_are_not_reported_together(key: str) -> None:
+    runs = {"a": record("C09a", "PASS", 10, **{key: "one"}), "b": record("C09a", "PASS", 10, **{key: "two"})}
+
+    with pytest.raises(report.Mixed, match="start state or checks differ across the runs of C09a"):
+        report.render(runs, "t", cli.estimated_cost)
+
+
+def test_version_totals_cover_only_the_cases_every_version_ran() -> None:
+    def v2(case: str, verdict: str) -> dict[str, Any]:
+        check = {"name": "status escalated", "passed": verdict == "PASS", "detail": "", "since": "v1"}
+        return record(case, verdict, 10, agent_version="v2", checks=[check])
+
+    runs = {"a": record("C01", "PASS", 10), "b": v2("C01", "PASS"), "c": v2("C11", "FAIL")}
+
+    out = report.render(runs, "t", lambda model, usage: 0.0)
+
+    assert "v1: 1/1 runs pass, 1/1 on core checks; v2: 1/1 runs pass, 1/1 on core checks." in out
+    assert "Left out of those totals: C11 only in v2." in out
+
+
+def test_a_non_v1_run_without_since_tags_is_refused_and_a_v1_run_is_not() -> None:
+    with pytest.raises(report.Mixed, match="predate since tags"):
+        report.render({"a": record("C02", "PASS", 10, agent_version="v2")}, "t", cli.estimated_cost)
+
+    assert "**1/1 runs pass;" in report.render({"a": record("C02", "PASS", 10)}, "t", cli.estimated_cost)

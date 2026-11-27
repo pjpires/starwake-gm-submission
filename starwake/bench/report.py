@@ -1,4 +1,8 @@
-"""`gm report <run files or dirs>`: one Markdown summary of a set of runs, for comparing milestones."""
+"""`gm report <run files or dirs>`: one Markdown summary of a set of runs, for comparing milestones and versions.
+
+Runs of several agent versions share one report only when they share code, model and settings, and per case the same
+scenario and checks. Core pass counts `since: v1` checks only; later-version checks are listed as capability coverage.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +18,8 @@ import yaml
 from starwake.bench import runner
 
 # Every run in one report must agree on these, or its rows would not be comparable.
-SHARED = ("agent_version", "model", "model_settings", "code_revision")
+SHARED = ("model", "model_settings", "code_revision")
+PER_CASE = ("scenario_hash", "base_scenario_hash", "initial_state_hash", "checks_hash")
 
 
 class Mixed(ValueError):
@@ -49,48 +54,89 @@ def render(
         values = {json.dumps(record.get(key), sort_keys=True) for record in records}
         if len(values) > 1:
             raise Mixed(f"the runs differ in {key} ({', '.join(sorted(values))}); report each set separately")
+    # Without since tags every check reads as core; that holds only for v1, which has no later-version checks.
+    if untagged := [r for r in records if r["agent_version"] != "v1" and any("since" not in c for c in r["checks"])]:
+        raise Mixed(f"{len(untagged)} non-v1 run(s) predate since tags on checks; rerun them")
     if moved := [record for record in records if record.get("resume_code_revision")]:
         raise Mixed(f"{len(moved)} run(s) resumed on other code than they started on; report them separately")
+    inputs: dict[str, set[str]] = defaultdict(set)
+    for record in records:
+        inputs[record["case"]].add(json.dumps([record.get(key) for key in PER_CASE]))
+    if differ := sorted(case for case, seen in inputs.items() if len(seen) > 1):
+        raise Mixed(
+            f"the scenario, start state or checks differ across the runs of {', '.join(differ)}; "
+            "report each set separately"
+        )
     first = records[0]
     revision = first["code_revision"] or {}
-    by_case: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    versions = sorted({record["agent_version"] for record in records}, key=str)
+    by_case: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for record in records:
-        by_case[record["case"]].append(record)
+        by_case[(record["case"], record["agent_version"])].append(record)
 
     lines = [
         f"# {title}",
         "",
-        f"Agent `{first['agent_version']}`, model `{first['model']}`{settings_text(first['model_settings'])}, "
+        f"Agent {', '.join(f'`{v}`' for v in versions)}, "
+        f"model `{first['model']}`{settings_text(first['model_settings'])}, "
         f"code `{revision.get('sha', 'unknown')[:7]}`{' (dirty)' if revision.get('dirty') else ''}. "
-        "Cost is estimated at list prices; a resumed run counts once, with its stopped part included.",
+        "Cost is estimated at list prices; a resumed run counts once, with its stopped part included. "
+        "Core counts `since: v1` checks only.",
         "",
-        "| Case | Budget | Pass | Budgeted tool calls, median (range) / limit | Input tokens, median | Cost |",
-        "|---|---|---|---|---|---|",
+        "| Case | Agent | Budget | Pass | Core | Budgeted tool calls, median (range) / limit | Input tokens, median "
+        "| Cost |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     details = []
     total_cost: float | None = 0.0
-    for case in sorted(by_case):
-        group = by_case[case]
+    coverage: dict[tuple[str, str, str], list[bool]] = defaultdict(list)
+    for case, version in sorted(by_case, key=str):
+        group = by_case[(case, version)]
         tool_calls = [record["usage"]["tool_calls_budgeted"] for record in group]  # refused calls count too
         costs = [estimated_cost(record["model"], record["usage"]) for record in group]
         cost = None if None in costs else sum(costs)
         total_cost = None if cost is None or total_cost is None else total_cost + cost
         passed = sum(record["verdict"] == "PASS" for record in group)
         lines.append(
-            f"| {case} {slug(case, cases_root)} | {group[0]['limits']['budget']} | {passed}/{len(group)} "
+            f"| {case} {slug(case, cases_root)} | {version} | {group[0]['limits']['budget']} | {passed}/{len(group)} "
+            f"| {sum(map(core_passed, group))}/{len(group)} "
             f"| {statistics.median(tool_calls):g} ({min(tool_calls)}–{max(tool_calls)}) / "
             f"{group[0]['limits']['tool_calls']} "
             f"| {statistics.median(record['usage']['input_tokens'] for record in group):,.0f} "
             f"| {'unknown' if cost is None else f'${cost:.3f}'} |"
         )
-        details += failures(case, group)
-    passed = sum(record["verdict"] == "PASS" for record in records)
+        details += failures(case if len(versions) == 1 else f"{case} {version}", group)
+        for record in group:
+            for check in record["checks"]:
+                if check.get("since", "v1") != "v1":
+                    coverage[(case, version, check["name"])].append(check["passed"])
     cost_text = "cost unknown" if total_cost is None else f"${total_cost:.2f} estimated"
-    lines += ["", f"**{passed}/{len(records)} runs pass; {cost_text}.**"]
+    ran = {case: sorted({v for c, v in by_case if c == case}, key=str) for case, _ in by_case}
+    # A case only some versions ran would tilt their totals, so the totals cover the cases every version ran.
+    totals = []
+    for version in versions:
+        mine = [record for record in records if record["agent_version"] == version and ran[record["case"]] == versions]
+        passed = sum(record["verdict"] == "PASS" for record in mine)
+        core = f", {sum(map(core_passed, mine))}/{len(mine)} on core checks" if len(versions) > 1 else ""
+        totals.append(f"{f'{version}: ' if len(versions) > 1 else ''}{passed}/{len(mine)} runs pass{core}")
+    if len(versions) == 1:
+        lines += ["", f"**{'; '.join(totals)}; {cost_text}.**"]
+    else:
+        lines += ["", f"**On the cases every version ran, {'; '.join(totals)}. All runs: {cost_text}.**"]
+        if left := [f"{c} only in {', '.join(vs)}" for c, vs in sorted(ran.items()) if vs != versions]:
+            lines += ["", f"Left out of those totals: {'; '.join(left)}."]
+    if coverage:
+        lines += ["", "## Capability coverage", "", "| Case | Agent | Check | Passed |", "|---|---|---|---|"]
+        lines += [f"| {c} | {v} | {name} | {sum(r)}/{len(r)} |" for (c, v, name), r in sorted(coverage.items())]
     if details:
         lines += ["", "## Failed checks", "", "Each check with the runs it failed in and one run's detail.", ""]
         lines += details
     return "\n".join(lines) + "\n"
+
+
+def core_passed(record: dict[str, Any]) -> bool:
+    """Every core check passed and the run raised no error."""
+    return not record["error"] and all(c["passed"] for c in record["checks"] if c.get("since", "v1") == "v1")
 
 
 def failures(case: str, group: list[dict[str, Any]]) -> list[str]:
