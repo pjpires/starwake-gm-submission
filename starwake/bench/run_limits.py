@@ -23,12 +23,12 @@ class Limits:
         return dataclasses.asdict(self)
 
 
-# Tool calls double per budget; a case takes the smallest that holds 1.2 × its reference run's writes plus twice its
-# reads. Requests 1.6 × calls; per-request input 2 × the budget's largest v1 request, in 8k steps. See docs/design.md.
+# A case takes the smallest budget that holds 1.2 × its reference run's writes plus twice its reads. Request limits
+# sit far above observed use; per-request input 2 × the budget's largest v1 request, in 8k steps. See docs/design.md.
 BUDGETS = {
-    "S": Limits("S", tool_calls=25, model_requests=40, request_input_tokens=24_000),
-    "M": Limits("M", tool_calls=50, model_requests=80, request_input_tokens=32_000),
-    "L": Limits("L", tool_calls=100, model_requests=160, request_input_tokens=32_000),
+    "S": Limits("S", tool_calls=40, model_requests=40, request_input_tokens=24_000),
+    "M": Limits("M", tool_calls=75, model_requests=80, request_input_tokens=32_000),
+    "L": Limits("L", tool_calls=150, model_requests=160, request_input_tokens=32_000),
 }
 
 

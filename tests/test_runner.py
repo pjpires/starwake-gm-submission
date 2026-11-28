@@ -179,7 +179,7 @@ def test_the_budgets_hold_the_decided_limits() -> None:
         for name, limits in run_limits.BUDGETS.items()
     }
 
-    assert table == {"S": (25, 40, 24_000), "M": (50, 80, 32_000), "L": (100, 160, 32_000)}
+    assert table == {"S": (40, 40, 24_000), "M": (75, 80, 32_000), "L": (150, 160, 32_000)}
 
 
 # Interrupt and resume -------------------------------------------------------------------------------

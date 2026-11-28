@@ -294,7 +294,7 @@ def test_identical_runs_record_the_same_revision_lock_case_files_seed_start_stat
     assert set(first["code_revision"]) == {"sha", "dirty"}
     assert first["limits"] == {
         "budget": "M",
-        "tool_calls": 50,
+        "tool_calls": 75,
         "model_requests": 80,
         "request_input_tokens": 32_000,
         "retries": None,

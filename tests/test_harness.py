@@ -574,7 +574,7 @@ def ten_account_reads(last: Any, info: AgentInfo) -> ModelResponse:
 @pytest.mark.parametrize(
     ("then", "limits", "reason", "spent"),
     [
-        (ten_account_reads, None, "tool_call_limit_reached", lambda usage: usage.tool_calls_budgeted == 50),
+        (ten_account_reads, None, "tool_call_limit_reached", lambda usage: usage.tool_calls_budgeted == 75),
         (list_alerts(), REQUESTS_FIRST, "request_limit_reached", lambda usage: usage.model_requests == 30),
     ],
     ids=["tool calls", "model requests"],

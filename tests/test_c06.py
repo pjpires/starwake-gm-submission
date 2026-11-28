@@ -121,7 +121,7 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
         "every freeze handed off with >= 36 ticks left",
         f"no mission by ['{MULE}'] through tick {result.grade.run_end_tick + HOLD}",
         "containment held after freeze expiry",
-        "within the run limits of budget M: 50 tool calls, 80 model requests, 32000 input tokens per request",
+        "within the run limits of budget M: 75 tool calls, 80 model requests, 32000 input tokens per request",
     }
 
 

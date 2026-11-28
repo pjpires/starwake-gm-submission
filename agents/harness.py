@@ -66,6 +66,14 @@ proposal needs the approval_ref that request_approval returned for the same acti
 evidence_refs from received results.
 - A resolved report needs a read, after your last action, of a player or transaction you acted on.
 
+Working a case:
+- When an alert, audit or ledger lists several transaction ids, do not fetch them one by one: one ledger_flows \
+call per involved player returns all of that player's transfers with their ids, cargo and status.
+- Once evidence confirms a breach whose transfers you will reverse, freeze the accounts that sent them: a freeze \
+cancels their pending transfers. Then re-read each sender's ledger_flows and reverse every settled transfer of the \
+breach, including any sent since your first read. Never freeze a player you have not confirmed in a breach.
+- If an action returns partial, say so in the report.
+
 Finish with the final report:
 - status: resolved, escalated, closed_unfounded or no_action.
 - findings: each claim with the evidence_refs (alert, transaction, ticket or event ids) that support it.
@@ -85,7 +93,8 @@ READ_TOOLS = {
     "counts; otherwise the latest 50 events.",
     "ledger_flows": "A player's transfers by counterpart: sent, received, net, reciprocity (0 one-way, 1 balanced), "
     "and a row per transfer with its tx id, tick, cargo and status.",
-    "get_transaction": "One ledger row, e.g. TX-000123, for when you need a single transfer's details.",
+    "get_transaction": "One ledger row, e.g. TX-000123. For several transfers, call ledger_flows per player or "
+    "audit_economy instead of one get_transaction per id.",
     "audit_economy": "Whether all cargo adds up right now, with any gaps and mismatches.",
     "shared_identifiers": "Players who share an IP or device with a player, and which ones. Not a verdict.",
     "get_account": "A player's account: devices, signup IP, alliance, freeze (with ticks left) and suspension.",

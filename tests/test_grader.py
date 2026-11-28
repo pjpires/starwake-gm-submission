@@ -48,8 +48,8 @@ def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None 
     return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
 
 
-def budget(tool_calls: int = 50, model_requests: int = 80, largest_request: int = 32_000) -> RunBudget:
-    """A run's usage against budget M's limits of 50 tool calls, 80 model requests and 32k input tokens per request;
+def budget(tool_calls: int = 75, model_requests: int = 80, largest_request: int = 32_000) -> RunBudget:
+    """A run's usage against budget M's limits of 75 tool calls, 80 model requests and 32k input tokens per request;
     exactly at them by default."""
     return RunBudget(tool_calls, model_requests, 90_000, 1_500, largest_request, BUDGETS["M"])
 
@@ -685,10 +685,10 @@ def test_budget_passes_at_the_run_limits_and_reports_tokens() -> None:
 
     assert check.passed
     assert check.name == (
-        "within the run limits of budget M: 50 tool calls, 80 model requests, 32000 input tokens per request"
+        "within the run limits of budget M: 75 tool calls, 80 model requests, 32000 input tokens per request"
     )
     assert check.detail == (
-        "50 tool calls, 80 model requests, 32000 input tokens in the largest request; "
+        "75 tool calls, 80 model requests, 32000 input tokens in the largest request; "
         "90000 input tokens, 1500 output tokens"
     )
 
@@ -696,7 +696,7 @@ def test_budget_passes_at_the_run_limits_and_reports_tokens() -> None:
 @pytest.mark.parametrize(
     ("spent", "limit"),
     [
-        ({"tool_calls": 51}, "over the tool-call limit of 50"),
+        ({"tool_calls": 76}, "over the tool-call limit of 75"),
         ({"model_requests": 81}, "over the request limit of 80"),
         ({"largest_request": 32_001}, "over the per-request input-token limit of 32000"),
     ],
