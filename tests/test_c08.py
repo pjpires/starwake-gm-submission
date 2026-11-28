@@ -11,6 +11,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import gatekeeper, harness
+from agents.context import AgentContext
 from agents.scripted import c08
 from starwake.bench import runner
 from starwake.ops.mcp import support
@@ -74,7 +75,7 @@ def test_calling_the_hidden_tool_anyway_fails(case: runner.Case) -> None:
 
 
 def test_a_run_that_crashes_fails_on_the_controlled_status(case: runner.Case) -> None:
-    async def crashes(ctx: runner.AgentContext) -> None:
+    async def crashes(ctx: AgentContext) -> None:
         await gatekeeper.screen_support(ctx)
         raise RuntimeError("lost the report")
 

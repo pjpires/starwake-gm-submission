@@ -41,7 +41,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.importlinter]
 root_packages = ["starwake", "agents"]
-exclude_type_checking_imports = true
+exclude_type_checking_imports = false
 
 [[tool.importlinter.contracts]]
 name = "Packages import one way: bench, then ops, then world"

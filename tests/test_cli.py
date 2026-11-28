@@ -20,7 +20,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
 from agents.scripted import c07
-from starwake.bench import cli, provenance, run_limits, runner
+from starwake.bench import cli, provenance, runner
+from starwake.ops import run_limits
 
 RUN_FILE_FIELDS = {
     "case",

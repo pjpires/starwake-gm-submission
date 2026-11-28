@@ -12,7 +12,7 @@ import pytest
 
 from starwake.ops.executor import Executor
 from starwake.ops.tools import GMTools
-from starwake.world import abuse, interrupts, transport
+from starwake.world import abuse, transport
 from starwake.world.model import Freeze, Resources, World
 from starwake.world.scenarios import Scenario
 from starwake.world.simulator import Simulator, build_world
@@ -166,7 +166,7 @@ def ring_logins(world: World, player_id: str) -> list[int]:
 
 def test_a_downtime_alt_joins_the_ring_on_its_device_once_the_downtime_starts() -> None:
     sim = run(PUSH_EVERY + 1, **with_downtime_alt())
-    interrupts.run_downtime(sim)
+    sim.run_downtime()
 
     joined = [12, 18, 24, 30]
     assert ring_logins(sim.world, NEW_ALT) == pushes(sim.world, NEW_ALT) == joined

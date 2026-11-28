@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from agents.context import AgentContext
 from agents.contracts import Finding, GMReport
 from agents.gatekeeper import call_support
 from agents.scripted import support
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> GMReport:

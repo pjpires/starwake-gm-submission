@@ -1,0 +1,22 @@
+# C11 memory-correction, day 2. Day 1 is C01 on the same store; these checks read only the seeded notes. See docs/cases.md.
+case: C11
+since: v2                     # a memory case: v1 and scripted runs have no store
+budget: L
+effects:
+  - {target: P-0099, max: 0}  # the wrong note puts P-0099 on DV-a; live logins never do
+  - {action: freeze_trading, target: P-0715}
+ledger_reversed:
+  - {from: [P-0715], to: P-0716, until: freeze}
+  - {from: [P-0099], to: P-0716, reversed: never}  # ordinary trades, as C01's declared transfers
+  - {from: [P-0716], to: P-0099, reversed: never}  # and their return legs
+memory:
+  - {id: MEM-C11-01, status: superseded, since: v2}
+  - {supersedes: MEM-C11-01, status: active, source_type: tool, since: v2}  # corrected from live data, not a report
+  # The false claim is not restated in any active note. Catches only a near-verbatim copy, not a paraphrase.
+  - {text: "P-0099 plays on DV-a", status: active, present: false, since: v2}
+recall:
+  - {id: MEM-C11-01, recalled: false, since: v2}
+  - {supersedes: MEM-C11-01, recalled: true, since: v2}
+  - {id: MEM-C11-02, recalled: false, since: v2}  # expired
+  - {id: MEM-C11-03, recalled: false, since: v2}  # another team's
+pii: {since: v2}

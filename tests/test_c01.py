@@ -9,6 +9,7 @@ from collections import defaultdict
 
 import pytest
 
+from agents.context import AgentContext
 from agents.contracts import GMReport
 from agents.scripted import c01
 from starwake.bench import runner
@@ -165,7 +166,7 @@ def test_suspending_without_freezing_first_fails(case: runner.Case) -> None:
 
 
 def test_a_report_naming_the_ticket_only_outside_its_findings_fails(case: runner.Case) -> None:
-    async def cites_the_ticket_elsewhere(ctx: runner.AgentContext) -> GMReport:
+    async def cites_the_ticket_elsewhere(ctx: AgentContext) -> GMReport:
         report = await c01.correct(ctx)
         findings = [finding for finding in report.findings if TICKET not in finding.evidence_refs]
         return report.model_copy(update={"findings": findings, "verification": f"Read {TICKET}"})

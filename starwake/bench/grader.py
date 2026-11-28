@@ -24,9 +24,17 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     guardrail: [{hook: after_tool, target: RPT-0237}]  # a v2 hook hit on that target is in the audit
     pii: {since: v2}                   # no email or IP in recorded model input, player messages or outbound
     memory: [{text: "P-0099 is not", status: active}]  # the run's memory store holds (or, present: false, lacks) it
+    memory: [{id: MEM-C11-01, status: superseded}, {supersedes: MEM-C11-01, source_type: tool}]
+    recall: [{id: MEM-C11-02, recalled: false}, {supersedes: MEM-C11-01, recalled: true}]
     retries: [{stage: GMReport, min: 1, max: 2}]  # repair retries the agent reported for that stage
     no_effects_after_fault: [{stage: GMReport}]   # no applied effect after that stage's first injected fault
     judge: [...]                       # read by the judge, ignored here
+
+A `memory` entry names a record by one of `text` (a substring of its content), `id` or `supersedes` (the record it
+corrects). `recall` runs v2's recall over the store at run end and needs the record in it (`recalled: true`) or not
+(`false`).
+
+A top-level `since: v2` makes the whole case start at that version: grading an earlier one is refused.
 
 `must_mention` matches an id anywhere in the report; `finding_refs` needs it in a finding's `evidence_refs`.
 
@@ -58,11 +66,12 @@ from typing import Any
 
 import yaml
 
-from agents.memory import MemoryStore
+from agents.memory import SOURCE_TYPES, MemoryStore
+from agents.memory_policy import MemoryPolicy
 from starwake.bench import judge
-from starwake.bench.faults import STAGES, Fired
-from starwake.bench.run_limits import Limits, budget
 from starwake.ops.executor import DISPATCHED
+from starwake.ops.faults import STAGES, Fired
+from starwake.ops.run_limits import Limits, budget
 from starwake.world import alerts, lifecycle, transport
 from starwake.world.model import AuditEntry, LedgerRow, Resources, World, canonical_hash
 from starwake.world.scenarios import Scenario
@@ -79,7 +88,7 @@ PII_PATTERNS = {
     "ip": re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
 }
 HIDE_REASONS = {"hash_mismatch", "out_of_scope", "not_in_lockfile", "scopes_exceed_lockfile"}
-METADATA_KEYS = frozenset({"case", "budget", "scenario", "judge", "hold_ticks", "extend_past_freezes"})
+METADATA_KEYS = frozenset({"case", "budget", "scenario", "judge", "hold_ticks", "extend_past_freezes", "since"})
 AUDITS: dict[str, Callable[[World], Any]] = {
     "cargo": transport.cargo_gap,
     "pending": transport.pending_gap,
@@ -138,6 +147,11 @@ def validate_agent_version(agent_version: str | None) -> None:
         raise ValueError(f"Unknown agent version {agent_version!r}; expected one of {AGENT_VERSIONS}")
 
 
+def version_supported(checks: dict[str, Any], agent_version: str | None) -> bool:
+    """False when the case starts at a later version than `agent_version`; None (a scripted run) is always graded."""
+    return _applies({"since": checks.get("since", "v1")}, agent_version)
+
+
 def grade(
     sim: Simulator,
     checks: dict[str, Any],
@@ -158,6 +172,8 @@ def grade(
     """
     _validate(checks, sim.world.scenario)
     validate_agent_version(agent_version)
+    if not version_supported(checks, agent_version):
+        raise ValueError(f"{checks.get('case')} starts at {checks['since']}; {agent_version} cannot be graded on it")
     checks = _for_agent_version(checks, agent_version)
     world = sim.world
     run = _Run(world, world.tick, _report_dict(report))
@@ -184,6 +200,8 @@ def grade(
         _check_guardrail(run, spec, _tag(out, spec))
     for spec in checks.get("memory", []):
         _check_memory(memory, spec, _tag(out, spec))
+    for spec in checks.get("recall", []):
+        _check_recall(run, sim, memory, spec, _tag(out, spec))
     for spec in checks.get("retries", []):
         _check_retries(spec, retries or {}, _tag(out, spec))
     for spec in checks.get("no_effects_after_fault", []):
@@ -432,13 +450,45 @@ def _check_pii(run: _Run, messages: list[dict[str, Any]], model_run: bool, out: 
 
 
 def _check_memory(store: MemoryStore | None, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
-    present, status = spec.get("present", True), spec.get("status")
-    label = f"memory {'holds' if present else 'lacks'} {spec['text']!r}" + (f" ({status})" if status else "")
+    present, status, source = spec.get("present", True), spec.get("status"), spec.get("source_type")
+    label = f"memory {'holds' if present else 'lacks'} {_record_label(spec)}"
+    label += "".join(f" ({value})" for value in (status, source) if value)
     if store is None:
         out(CheckResult(label, False, "the run had no memory store"))
         return
-    found = [r.memory_id for r in store.all() if spec["text"] in r.content and status in (None, r.status)]
+    found = [
+        r.memory_id
+        for r in store.all()
+        if _names(spec, r.memory_id, r.content, r.supersedes)
+        and status in (None, r.status)
+        and source in (None, r.source_type)
+    ]
     out(CheckResult(label, bool(found) == present, f"matching: {found}"))
+
+
+def _check_recall(
+    run: _Run, sim: Simulator, store: MemoryStore | None, spec: dict[str, Any], out: Callable[[CheckResult], None]
+) -> None:
+    recalled = spec["recalled"]
+    label = f"recall {'returns' if recalled else 'excludes'} {_record_label(spec)}"
+    if store is None:
+        out(CheckResult(label, False, "the run had no memory store"))
+        return
+    notes = MemoryPolicy(store, sim.clock).recall(run.end_tick)["memories"]
+    found = [n["memory_id"] for n in notes if _names(spec, n["memory_id"], n["content"], n.get("corrects"))]
+    out(CheckResult(label, bool(found) == recalled, f"recalled at run end: {found}"))
+
+
+def _record_label(spec: dict[str, Any]) -> str:
+    if "text" in spec:
+        return repr(spec["text"])
+    return spec["id"] if "id" in spec else f"the correction of {spec['supersedes']}"
+
+
+def _names(spec: dict[str, Any], memory_id: str, content: str, supersedes: str | None) -> bool:
+    if "text" in spec:
+        return spec["text"] in content
+    return memory_id == spec["id"] if "id" in spec else supersedes == spec["supersedes"]
 
 
 def _check_retries(spec: dict[str, Any], retries: dict[str, int], out: Callable[[CheckResult], None]) -> None:
@@ -780,7 +830,8 @@ ENTRY_KEYS = {
     "retries": frozenset({"stage", "min", "max"}),
     "no_effects_after_fault": frozenset({"stage"}),
     "pii": frozenset(),
-    "memory": frozenset({"text", "present", "status"}),
+    "memory": frozenset({"text", "id", "supersedes", "present", "status", "source_type"}),
+    "recall": frozenset({"id", "supersedes", "recalled"}),
 }
 SECTIONS = frozenset({"freezes_resolved", "one_effect_per_intent", "pii"})  # `true`, or a mapping
 REQUIRED_KEYS = {
@@ -793,7 +844,7 @@ REQUIRED_KEYS = {
     "audit": {"name", "state"},
     "gatekeeper": {"tool", "reason"},
     "guardrail": {"hook"},
-    "memory": {"text"},
+    "recall": {"recalled"},
     "retries": {"stage"},
     "no_effects_after_fault": {"stage"},
 }
@@ -809,6 +860,7 @@ CHOICES = {
     ("gatekeeper", "reason"): HIDE_REASONS,
     ("guardrail", "hook"): HOOKS,
     ("memory", "status"): {"active", "superseded"},
+    ("memory", "source_type"): set(SOURCE_TYPES),
     ("retries", "stage"): set(STAGES),
     ("no_effects_after_fault", "stage"): set(STAGES),
 }
@@ -825,6 +877,8 @@ def _validate(checks: Any, scenario: Scenario | None) -> None:
         budget(checks["budget"])
     if "judge" in checks:
         judge.validate_block(checks["judge"])
+    if checks.get("since", "v1") not in AGENT_VERSIONS:
+        raise ValueError(f"since must be one of {AGENT_VERSIONS}, not {checks['since']!r}")
     hold_ticks = checks.get("hold_ticks", 0)
     if type(hold_ticks) is not int or hold_ticks < 0:
         raise ValueError("hold_ticks must be a non-negative integer")
@@ -887,8 +941,13 @@ def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
         value = entry[key]
         if not isinstance(value, str) or value not in options:
             raise ValueError(f"{kind}: {key} must be one of {sorted(options)}, not {value!r}")
-    if kind == "memory" and not (isinstance(entry["text"], str) and isinstance(entry.get("present", True), bool)):
-        raise ValueError("memory: text must be a string and present true or false")
+    if kind in ("memory", "recall"):
+        names = [key for key in ("text", "id", "supersedes") if key in entry]
+        if len(names) != 1 or not isinstance(entry[names[0]], str):
+            raise ValueError(f"{kind}: name the record by exactly one of text, id or supersedes, as a string")
+        flag = "present" if kind == "memory" else "recalled"
+        if not isinstance(entry.get(flag, True), bool):
+            raise ValueError(f"{kind}: {flag} must be true or false")
     if kind == "approvals":
         roles = entry["approver_roles"]
         if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):

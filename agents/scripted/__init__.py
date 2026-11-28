@@ -7,10 +7,9 @@ sequences its checks must fail.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
+from agents.context import AgentContext
 
 
 async def support(ctx: AgentContext, tool: str, **args: Any) -> dict[str, Any]:

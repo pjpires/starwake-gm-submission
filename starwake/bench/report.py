@@ -2,11 +2,14 @@
 
 Runs of several agent versions share one report only when they share code, model and settings, and per case the same
 scenario and checks. Core pass counts `since: v1` checks only; later-version checks are listed as capability coverage.
+Runs on one shared memory file are checked in run order: each must start from the store the previous run left, which
+is how C11 shows day 1's writes survived.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -20,6 +23,7 @@ from starwake.bench import runner
 # Every run in one report must agree on these, or its rows would not be comparable.
 SHARED = ("model", "model_settings", "code_revision")
 PER_CASE = ("scenario_hash", "base_scenario_hash", "initial_state_hash", "checks_hash")
+RUN_TIME = re.compile(r"-(\d{8}T\d{6}\d*Z)-")  # the UTC start stamp in a run id
 
 
 class Mixed(ValueError):
@@ -133,10 +137,41 @@ def render(
     if coverage:
         lines += ["", "## Capability coverage", "", "| Case | Agent | Check | Passed |", "|---|---|---|---|"]
         lines += [f"| {c} | {v} | {name} | {sum(r)}/{len(r)} |" for (c, v, name), r in sorted(coverage.items())]
+    if carried := memory_carryover(runs):
+        lines += [
+            "",
+            "## Memory carried between runs",
+            "",
+            "| Store | Earlier run | Earlier run wrote | Later run | Carried |",
+        ]
+        lines += ["|---|---|---|---|---|", *carried]
     if details:
         lines += ["", "## Failed checks", "", "Each check with the runs it failed in and one run's detail.", ""]
         lines += details
     return "\n".join(lines) + "\n"
+
+
+def memory_carryover(runs: dict[str, dict[str, Any]]) -> list[str]:
+    """A row per consecutive pair of runs on one memory file: did the later start from what the earlier wrote?
+
+    A stopped run and its resumption are both in the chain, so every part's writes are accounted for.
+    """
+    chains: dict[str, list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
+    for run_id, run in runs.items():
+        memory, stamp = run.get("memory") or {}, RUN_TIME.search(run_id)
+        if memory.get("store") not in (None, "off", "fresh") and stamp:
+            chains[memory["store"]].append((stamp.group(1), run_id, memory))
+    rows = []
+    for store, chain in sorted(chains.items()):
+        chain.sort()
+        for (_, earlier, left), (_, later, found) in zip(chain, chain[1:], strict=False):
+            wrote = left["after"] != left["before"]
+            if found["before"] != left["after"]:
+                carried = "**no: the store changed between the runs**"
+            else:
+                carried = "yes" if wrote else "nothing to carry"
+            rows.append(f"| `{store}` | {earlier} | {'yes' if wrote else 'no'} | {later} | {carried} |")
+    return rows
 
 
 def core_passed(record: dict[str, Any]) -> bool:

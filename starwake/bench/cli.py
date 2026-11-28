@@ -1,5 +1,6 @@
-"""The `gm` command line: `gm run <case> --agent v1|scripted [--repeat N]` runs a case N times and grades each run.
+"""The `gm` command line: `gm run <case> --agent v1|v2|scripted [--repeat N]` runs a case N times and grades each run.
 
+`gm recall --memory <file>` prints what v2's recall returns from a memory store.
 `gm resume <run id>` continues a run an interrupt stopped, in the world saved next to its run file. `gm report`
 summarises run files as Markdown. The README covers run files and the environment.
 """
@@ -31,9 +32,13 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from agents import gatekeeper, harness
+from agents.context import Agent
 from agents.memory import MemoryStore
+from agents.memory_policy import MemoryPolicy
 from agents.versions import VERSIONS
-from starwake.bench import judge, provenance, report, runner
+from starwake.bench import grader, judge, provenance, report, runner
+from starwake.ops.run_limits import Usage
+from starwake.world.clock import SimClock
 from starwake.world.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
@@ -83,12 +88,21 @@ def main(
     judge_command = commands.add_parser("judge", help="Score passed runs' player-facing text with the narrow judge.")
     judge_command.add_argument("paths", nargs="+", type=Path, help="Run files, or directories of them.")
     judge_command.add_argument("--out", type=Path, default=runs_dir / "judged", help="Where judge files go.")
+    recall_command = commands.add_parser("recall", help="Print what v2's recall returns from a memory store.")
+    recall_command.add_argument("--memory", required=True, type=Path, help="The memory store file.")
+    recall_command.add_argument("--subject", help="Only notes about this player or device id.")
+    recall_command.add_argument("--text", help="Only notes containing any of these words.")
+    recall_command.add_argument(
+        "--at", help="Simulated time to recall at, 'YYYY-MM-DD HH:MM'. Default: the store's latest write."
+    )
     calibrate_command = commands.add_parser("calibrate", help="Agreement between hand labels and the judge.")
     calibrate_command.add_argument("labels", type=Path, help="YAML list of {run, output, criterion, human: yes|no}.")
     calibrate_command.add_argument("--judged", type=Path, default=runs_dir / "judged", help="The judge files.")
     args = parser.parse_args(argv)
     if args.command == "judge":
         return judge_runs(args.paths, args.out, model, env_file, cases_root)
+    if args.command == "recall":
+        return recall(args.memory, args.subject, args.text, args.at)
     if args.command == "calibrate":
         return calibrate(args.labels, args.judged)
     if args.command == "report":
@@ -100,6 +114,13 @@ def main(
         return 0
     if getattr(args, "memory", None) is not None and args.agent in ("scripted", "v1"):
         print(f"--memory is for v2 and later; {args.agent} has no memory. Nothing was run.", file=sys.stderr)
+        return 2
+    if args.command == "run" and args.repeat > 1 and args.memory not in (None, "off"):
+        print(
+            f"--repeat {args.repeat} with --memory {args.memory} is not a repeat: each run would start from the store "
+            "the previous run left. Omit --memory for a fresh store per run, or run once. Nothing was run.",
+            file=sys.stderr,
+        )
         return 2
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
@@ -137,9 +158,13 @@ def main(
         if stopped_run is None:
             raise
         return cannot_resume(args.run_id, stopped_run, str(missing))
+    since = case.checks.get("since")
+    if since and (args.agent == "scripted" or not grader.version_supported(case.checks, args.agent)):
+        print(f"{args.case} starts at {since}; {args.agent} cannot run it. Nothing was run.", file=sys.stderr)
+        return 2
 
     settings: ModelSettings | None = None
-    make_agent: Callable[[], runner.Agent]
+    make_agent: Callable[[], Agent]
     checks_for: str | None  # the agent version whose checks apply; None applies every check
     if args.agent == "scripted":
         try:
@@ -319,6 +344,26 @@ def calibrate(labels_path: Path, judged_dir: Path) -> int:
     return 0 if not result["unmatched"] else 1
 
 
+def recall(path: Path, subject: str | None, text: str | None, at: str | None) -> int:
+    """Open a memory store in this process and print v2's recall from it, as a later run's agent would see it."""
+    if not path.is_file():
+        print(f"No memory store at {path}", file=sys.stderr)
+        return 2
+    store = MemoryStore(path)
+    # Simulated dates run apart from the wall clock, so recall at the store's own latest write unless told.
+    at = at or max((record.created_at for record in store.all()), default=None)
+    if at is None:
+        print(json.dumps({"memories": []}, indent=1))
+        return 0
+    try:
+        start = datetime.strptime(at, "%Y-%m-%d %H:%M")
+    except ValueError:
+        print(f"--at must be 'YYYY-MM-DD HH:MM', not {at!r}", file=sys.stderr)
+        return 2
+    print(json.dumps({"at": at, **MemoryPolicy(store, SimClock(start)).recall(0, subject, text)}, indent=1))
+    return 0
+
+
 def memory_store(agent: str, memory: str | None, scratch: Path, checkpoint: Path | None = None) -> MemoryStore | None:
     """v1 and scripted runs have no memory; v2 gets `memory`'s store, none for 'off', or a per-run one in `scratch`.
 
@@ -355,13 +400,11 @@ def scripted_module(case: str) -> str:
     return re.sub(r"(?<=\d)[a-z]$", "", case.lower())
 
 
-def spent(record: dict[str, Any]) -> runner.Usage:
+def spent(record: dict[str, Any]) -> Usage:
     """What a stopped run spent, from its run file, for its resumed run to start from."""
     # A field added since the run was saved keeps its default.
     saved = record["usage"]
-    usage = runner.Usage(
-        **{field.name: saved[field.name] for field in dataclasses.fields(runner.Usage) if field.name in saved}
-    )
+    usage = Usage(**{field.name: saved[field.name] for field in dataclasses.fields(Usage) if field.name in saved})
     if record["agent_version"] == "scripted":
         # A scripted agent's count is the world's trace, which the resumed run keeps.
         usage.tool_calls_budgeted = None

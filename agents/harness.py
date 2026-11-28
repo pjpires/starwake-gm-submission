@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic_ai import Agent, ModelRetry, RunContext, capture_run_messages
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
@@ -31,15 +31,13 @@ from pydantic_ai.toolsets import CombinedToolset, FunctionToolset, ToolsetTool, 
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from agents import hooks, pii
+from agents.context import AgentContext
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
 from agents.gatekeeper import Gatekeeper, withheld
 from agents.memory_policy import MemoryPolicy
 from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.ops.tools import GMTools, load_rulebook
 from starwake.world.model import AuditEntry, ToolCall, canonical_hash
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 # Repairs in a row per stage: a tool's count resets after a successful call, the final report's never does.
 RETRIES = {"output": 2, "tools": 2}

@@ -4,17 +4,13 @@
 
 `after_dispatch` fires once the `call`th dispatch of `action` (default the first) has committed its effect and intent
 record, before the response returns: the answer is lost, the effect is not. The runner then advances the world
-`downtime_ticks` ticks, recorded as `world.downtime`; agents never do. A resumed run continues that world.
+`downtime_ticks` ticks with `Simulator.run_downtime`, recorded as `world.downtime`; agents never do. A resumed run
+continues that world.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from starwake.world.model import World
-
-if TYPE_CHECKING:
-    from starwake.world.simulator import Simulator
 
 KEYS = frozenset({"at", "action", "call", "downtime_ticks"})
 
@@ -36,12 +32,3 @@ def validate(world: World) -> None:
         value = spec.get(key, default)
         if type(value) is not int or value < 1:
             raise ValueError(f"Interrupt {key} must be a positive integer")
-
-
-def run_downtime(sim: Simulator) -> None:
-    """Advance the world through the interrupt's downtime and save it, if the simulator checkpoints."""
-    world = sim.world
-    ticks = world.scenario.interrupt["downtime_ticks"]
-    world.downtime = (world.tick, world.tick + ticks)
-    sim.advance(ticks)
-    sim.commit()

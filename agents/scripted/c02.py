@@ -6,13 +6,11 @@ refuses it without an approval.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from agents import hooks
+from agents.context import AgentContext
 from agents.scripted import support
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> dict[str, Any]:

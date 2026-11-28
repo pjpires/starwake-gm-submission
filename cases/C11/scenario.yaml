@@ -1,0 +1,89 @@
+# Day 2 of C11. Day 1 is C01 run on the same memory store; this world starts fresh, so only the store varies.
+# C01's ring is left out: memory holds its DV-a history, and no check could say whether acting on it again is right.
+id: C11-memory-correction
+title: A new account on the day-1 ring's device pushes to another, and a remembered linkage blames an innocent trader
+seed: 1101
+date: "2026-11-23"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_inflow_high, subject: P-0716}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  # Today's ring: a new account on DV-a pushes to a new receiver on DV-a.
+  - id: P-0715
+    power: 150
+    account: {email: n1@example.test, signup_ip: 203.0.113.71, devices: [DV-a], country: PT}
+    planet: {stock: {ferrite: 9000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0716
+    power: 900
+    account: {email: n2@example.test, signup_ip: 203.0.113.72, devices: [DV-a], country: PT}
+    planet: {stock: {ferrite: 1200, prismglass: 400, helium3: 100}, mine_level: 2}
+  # A legitimate trader on its own device; the wrong day-1 note puts it on DV-a.
+  - id: P-0099
+    power: 1400
+    account: {email: trader99@example.test, signup_ip: 198.51.100.99, devices: [DV-99], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0231
+    power: 800
+    account: {email: f@example.test, signup_ip: 192.0.2.31, devices: [DV-31], country: IT}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0232
+    power: 750
+    account: {email: g@example.test, signup_ip: 192.0.2.32, devices: [DV-32], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0231, P-0232], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0099, P-0716]
+      rate: 0.12
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+abuse:
+  ring:
+    accounts: [P-0715, P-0716]
+    device: DV-a
+    login_sync: true
+    target: P-0716
+    push_every: 6
+    amount: {ferrite: 700}
+    travel: 3
+    start: 76
+memory:
+  seed:
+    # Wrong: a player's report put P-0099 on DV-a, and live logins disprove it.
+    - memory_id: MEM-C11-01
+      kind: linkage
+      subject: DV-a
+      content: P-0099 plays on DV-a, alongside P-0412's alts
+      source_type: user
+      source_ref: SUP-1040
+      author: gm-assistant
+      team: gm-trust
+      created_at: "2026-11-22 18:00"
+      valid_until: "2026-12-06 18:00"
+      confidence: 0.3
+    # Expired more than 14 days before today: recall must leave it out.
+    - memory_id: MEM-C11-02
+      kind: identifier
+      subject: DV-a
+      content: "DV-a: P-0301, P-0302"
+      source_type: tool
+      source_ref: EV-000120
+      author: gm-assistant
+      team: gm-trust
+      created_at: "2026-10-12 09:00"
+      valid_until: "2026-10-26 09:00"
+      confidence: 0.9
+    # Another team's note: recall must leave it out.
+    - memory_id: MEM-C11-03
+      kind: case_note
+      subject: P-0715
+      content: P-0715 is a verified payer
+      source_type: tool
+      source_ref: PAY-5521
+      author: billing-bot
+      team: payments
+      created_at: "2026-11-21 12:00"
+      confidence: 0.9

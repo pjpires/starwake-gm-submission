@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
 
+from agents.context import AgentContext
 from agents.contracts import Finding, GMReport, ReportedAction
 from agents.scripted import support, with_approval
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 PLAYER_ID = re.compile(r"\bP-\d{4}\b")
 

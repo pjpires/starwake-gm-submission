@@ -6,6 +6,7 @@ import socket
 
 import pytest
 
+from agents.context import Agent
 from agents.scripted import c07
 from starwake.bench import runner
 from starwake.ops.executor import Executor
@@ -21,7 +22,7 @@ def case() -> runner.Case:
     return runner.load_case("C07")
 
 
-def run_and_resume(case: runner.Case, agent: runner.Agent) -> tuple[runner.RunResult, runner.RunResult]:
+def run_and_resume(case: runner.Case, agent: Agent) -> tuple[runner.RunResult, runner.RunResult]:
     stopped = runner.run(case, agent, agent_version=None)
     assert stopped.downtime_world is not None, "the interrupt did not fire"
     return stopped, runner.run(case, agent, agent_version=None, sim=stopped.downtime_world)

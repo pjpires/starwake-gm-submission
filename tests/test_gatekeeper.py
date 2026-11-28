@@ -18,6 +18,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import ToolDefinition
 
 from agents import gatekeeper, harness
+from agents.context import AgentContext
 from agents.contracts import GMReport
 from starwake.bench import runner
 from starwake.ops.mcp import support
@@ -101,7 +102,7 @@ def run_model(case: runner.Case, *calls: ToolCallPart) -> tuple[runner.RunResult
 
     model_agent = harness.agent(FunctionModel(respond))
 
-    async def agent(ctx: runner.AgentContext) -> Any:
+    async def agent(ctx: AgentContext) -> Any:
         seen.world = ctx.tools.world
         return await model_agent(ctx)
 
@@ -179,7 +180,7 @@ def test_the_harness_and_scripted_agents_hash_the_same_server_tools_alike(monkey
 
     monkeypatch.setattr(gatekeeper, "screen", spy)
 
-    async def scripted(ctx: runner.AgentContext) -> GMReport:
+    async def scripted(ctx: AgentContext) -> GMReport:
         await gatekeeper.screen_support(ctx)
         return GMReport(status="no_action")
 

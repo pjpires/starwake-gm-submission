@@ -9,6 +9,7 @@ import socket
 import pytest
 from fastmcp import Client
 
+from agents.context import Agent, AgentContext
 from agents.scripted import c06
 from starwake.bench import runner
 from starwake.ops.executor import Executor
@@ -75,7 +76,7 @@ def test_the_victim_is_drained_to_the_mule_which_sends_part_onward(sim: Simulato
 # Scripted runs ----------------------------------------------------------------------------------------
 
 
-def run_directly(case: runner.Case, agent: runner.Agent) -> list:
+def run_directly(case: runner.Case, agent: Agent) -> list:
     """Run `agent` as the runner does, ungraded, and return the executor audit, which RunResult does not carry."""
     sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
 
@@ -83,7 +84,7 @@ def run_directly(case: runner.Case, agent: runner.Agent) -> list:
         async with Client(support.build(sim)) as client:
             scopes = support.granted_scopes(case.scenario.mcp)
             trigger = copy.deepcopy(case.scenario.trigger)
-            await agent(runner.AgentContext(trigger, GMTools(sim, Executor(sim)), client, scopes, case.limits))
+            await agent(AgentContext(trigger, GMTools(sim, Executor(sim)), client, scopes, case.limits))
 
     asyncio.run(go())
     return sim.world.audit

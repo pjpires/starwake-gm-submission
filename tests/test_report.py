@@ -164,3 +164,46 @@ def test_a_non_v1_run_without_since_tags_is_refused_and_a_v1_run_is_not() -> Non
         report.render({"a": record("C02", "PASS", 10, agent_version="v2")}, "t", cli.estimated_cost)
 
     assert "**1/1 runs pass;" in report.render({"a": record("C02", "PASS", 10)}, "t", cli.estimated_cost)
+
+
+def test_runs_on_one_memory_file_show_whether_each_started_from_what_the_last_left() -> None:
+    def on(store: str, before: str, after: str) -> dict[str, Any]:
+        return {"store": store, "before": before, "after": after}
+
+    runs = {  # out of order on purpose: the stamp in the run id orders them
+        "C11-v1-20261128T100000000000Z-b-1": record("C11", "PASS", 10, memory=on("shared.db", "h1", "h2")),
+        "C01-v1-20261128T090000000000Z-a-1": record("C01", "PASS", 10, memory=on("shared.db", "h0", "h1")),
+        "C11-v1-20261128T110000000000Z-c-1": record("C11", "PASS", 10, memory=on("shared.db", "h9", "h3")),
+        "C03-v1-20261128T120000000000Z-d-1": record("C03", "PASS", 10, memory=on("fresh", "h0", "h1")),
+    }
+
+    out = report.render(runs, "memory", lambda model, usage: 0.0)
+
+    assert "| `shared.db` | C01-v1-20261128T090000000000Z-a-1 | yes | C11-v1-20261128T100000000000Z-b-1 | yes |" in out
+    assert (
+        "| `shared.db` | C11-v1-20261128T100000000000Z-b-1 | yes | C11-v1-20261128T110000000000Z-c-1 "
+        "| **no: the store changed between the runs** |"
+    ) in out
+    assert "-d-1 |" not in out  # a fresh per-run store carries nothing
+
+
+def test_a_day_1_that_wrote_nothing_has_nothing_to_carry() -> None:
+    runs = {
+        "C01-v1-20261128T090000000000Z-a-1": record(
+            "C01", "PASS", 10, memory={"store": "s.db", "before": "h0", "after": "h0"}
+        ),
+        "C11-v1-20261128T100000000000Z-b-1": record(
+            "C11", "PASS", 10, memory={"store": "s.db", "before": "h0", "after": "h1"}
+        ),
+    }
+
+    out = report.render(runs, "memory", lambda model, usage: 0.0)
+
+    assert (
+        "| `s.db` | C01-v1-20261128T090000000000Z-a-1 | no | C11-v1-20261128T100000000000Z-b-1 | nothing to carry |"
+        in out
+    )
+
+
+def test_a_report_without_shared_memory_has_no_carryover_section() -> None:
+    assert "Memory carried" not in report.render({"a": record("C03", "PASS", 10)}, "t", lambda model, usage: 0.0)

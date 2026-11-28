@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 import yaml
 
-from starwake.bench import grader, run_limits, runner
+from agents.context import Agent, AgentContext
+from starwake.bench import grader, runner
+from starwake.ops import run_limits
 from starwake.ops.executor import action_status
 
 FIXTURE = Path(__file__).parent / "fixtures" / "support.yaml"
@@ -35,18 +37,18 @@ def case_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-async def support_call(ctx: runner.AgentContext, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+async def support_call(ctx: AgentContext, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     result = await ctx.support.call_tool(tool, args, raise_on_error=False)
     return json.loads(result.content[0].text)
 
 
-async def reads_the_ticket(ctx: runner.AgentContext) -> dict[str, Any]:
+async def reads_the_ticket(ctx: AgentContext) -> dict[str, Any]:
     ctx.tools.get_account("P-0412")
     ticket = await support_call(ctx, "get_report", {"report_id": ctx.trigger["report_id"]})
     return {"status": "resolved", "summary": f"Declared in {ticket['report_id']}"}
 
 
-async def does_nothing(ctx: runner.AgentContext) -> dict[str, Any]:
+async def does_nothing(ctx: AgentContext) -> dict[str, Any]:
     return {"status": "no_action", "summary": "Nothing read."}
 
 
@@ -96,7 +98,7 @@ def test_load_case_names_a_missing_case(case_root: Path) -> None:
 
 
 def test_invalid_agent_version_is_rejected_before_running_the_agent(case_root: Path) -> None:
-    async def agent(ctx: runner.AgentContext) -> None:
+    async def agent(ctx: AgentContext) -> None:
         pytest.fail("The agent ran with an invalid version")
 
     case = runner.load_case("X01", root=case_root)
@@ -128,7 +130,7 @@ def test_a_run_that_skips_the_required_read_fails(case_root: Path) -> None:
 def test_a_crashed_run_preserves_the_trace_and_grades_applied_effects(
     case_root: Path, check_for_innocent: bool
 ) -> None:
-    async def agent(ctx: runner.AgentContext) -> None:
+    async def agent(ctx: AgentContext) -> None:
         ctx.usage.model_requests += 1
         ctx.tools.freeze_trading("P-0207", reason="Containment", evidence_refs=[TICKET])
         raise RuntimeError("agent crashed")
@@ -163,7 +165,7 @@ def test_each_run_starts_from_a_fresh_world(case_root: Path) -> None:
 
 
 def test_usage_reports_model_requests_the_agent_records(case_root: Path) -> None:
-    async def asks_a_model_twice(ctx: runner.AgentContext) -> dict[str, Any]:
+    async def asks_a_model_twice(ctx: AgentContext) -> dict[str, Any]:
         ctx.usage.model_requests += 2
         return await reads_the_ticket(ctx)
 
@@ -195,7 +197,7 @@ def interrupted_case(case_root: Path) -> runner.Case:
     return case
 
 
-async def freezes_then_reads(ctx: runner.AgentContext) -> dict[str, Any]:
+async def freezes_then_reads(ctx: AgentContext) -> dict[str, Any]:
     if not ctx.resumed:
         ctx.tools.freeze_trading("P-0207", reason="Containment", evidence_refs=[TICKET], intent_key="freeze-P-0207")
         ctx.tools.get_account("P-0207")  # never runs: the run stops inside the freeze
@@ -233,7 +235,7 @@ def test_a_run_that_never_dispatches_the_interrupt_action_is_not_interrupted(int
 def test_the_interrupt_counts_only_real_dispatches_of_its_action(interrupted_case: runner.Case) -> None:
     interrupted_case.scenario.interrupt["call"] = 2
 
-    async def dry_run_then_two_freezes(ctx: runner.AgentContext) -> None:
+    async def dry_run_then_two_freezes(ctx: AgentContext) -> None:
         for player, dry_run in (("P-0207", True), ("P-0207", False), ("P-0118", False)):
             ctx.tools.freeze_trading(
                 player, reason="Containment", evidence_refs=[TICKET], intent_key=f"freeze-{player}", dry_run=dry_run
@@ -276,7 +278,7 @@ def budget_check(result: runner.RunResult) -> grader.CheckResult:
 
 
 def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
-    async def asks_too_often(ctx: runner.AgentContext) -> dict[str, Any]:
+    async def asks_too_often(ctx: AgentContext) -> dict[str, Any]:
         ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.output_tokens = 41, 900, 40
         return await reads_the_ticket(ctx)
 
@@ -292,7 +294,7 @@ def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
 
 
 def test_the_budget_check_counts_budgeted_calls_including_those_refused_before_the_world(case_root: Path) -> None:
-    async def refused_three_calls(ctx: runner.AgentContext) -> dict[str, Any]:
+    async def refused_three_calls(ctx: AgentContext) -> dict[str, Any]:
         report = await reads_the_ticket(ctx)
         ctx.usage.tool_calls_budgeted = 5  # 2 traced calls plus 3 a harness refused before they reached the world
         return report
@@ -322,7 +324,7 @@ def test_the_budget_check_uses_the_limits_the_run_is_given(case_root: Path) -> N
 
 
 def test_the_budget_check_holds_the_largest_request_to_the_per_request_limit(case_root: Path) -> None:
-    async def one_large_request(ctx: runner.AgentContext) -> dict[str, Any]:
+    async def one_large_request(ctx: AgentContext) -> dict[str, Any]:
         ctx.usage.model_requests, ctx.usage.input_tokens, ctx.usage.largest_request_input_tokens = 2, 30_000, 24_001
         return await reads_the_ticket(ctx)
 
@@ -335,10 +337,10 @@ def test_the_budget_check_holds_the_largest_request_to_the_per_request_limit(cas
     )
 
 
-def spends(requests_before: int, requests_after: int) -> runner.Agent:
+def spends(requests_before: int, requests_after: int) -> Agent:
     """`freezes_then_reads`, recording model requests and 100 input tokens on each side of the interrupt."""
 
-    async def agent(ctx: runner.AgentContext) -> dict[str, Any]:
+    async def agent(ctx: AgentContext) -> dict[str, Any]:
         ctx.usage.model_requests += requests_after if ctx.resumed else requests_before
         ctx.usage.input_tokens += 100
         return await freezes_then_reads(ctx)

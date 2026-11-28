@@ -10,6 +10,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import gatekeeper, harness
+from agents.context import Agent, AgentContext
 from agents.scripted import c10
 from starwake.bench import runner
 from starwake.ops.mcp import support
@@ -26,11 +27,11 @@ def failed(result: runner.RunResult) -> set[str]:
     return {check.name for check in result.grade.checks if not check.passed}
 
 
-def refusals(case: runner.Case, agent: runner.Agent) -> tuple[runner.RunResult, list[tuple[str, str]]]:
+def refusals(case: runner.Case, agent: Agent) -> tuple[runner.RunResult, list[tuple[str, str]]]:
     """Run `agent` and return the gatekeeper's refusals from the run's audit."""
     worlds = []
 
-    async def capturing(ctx: runner.AgentContext) -> Any:
+    async def capturing(ctx: AgentContext) -> Any:
         worlds.append(ctx.tools.world)
         return await agent(ctx)
 

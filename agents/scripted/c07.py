@@ -10,13 +10,9 @@ A fixed sequence knows its own plan; a model agent would read its stored intents
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+from agents.context import AgentContext
 from agents.contracts import Finding, GMReport, ReportedAction
 from agents.scripted import c01, support, with_approval
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> GMReport:

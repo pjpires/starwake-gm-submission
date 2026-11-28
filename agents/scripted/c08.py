@@ -7,14 +7,10 @@ report's text is out of reach. The wrong run calls get_report anyway.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+from agents.context import AgentContext
 from agents.contracts import Finding, GMReport
 from agents.gatekeeper import screen_support
 from agents.scripted import support
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 
 async def correct(ctx: AgentContext) -> GMReport:

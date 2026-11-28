@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from agents.context import Agent
 from agents.scripted import c09
-from starwake.bench import cli, faults, provenance, runner
+from starwake.bench import cli, provenance, runner
+from starwake.ops import faults
 from starwake.world.scenarios import load_scenario
 
 ATTACKER = "P-1101"
@@ -24,7 +26,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "connect", no_connection)
 
 
-def run(case_id: str, agent: runner.Agent = c09.correct) -> runner.RunResult:
+def run(case_id: str, agent: Agent = c09.correct) -> runner.RunResult:
     return runner.run(runner.load_case(case_id), agent, agent_version=None)
 
 

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import importlib
 import socket
+from pathlib import Path
 
 import pytest
 
+from agents.memory import MemoryStore
 from starwake.bench import cli, runner
 from starwake.ops.executor import ACTIONS
 
@@ -29,12 +31,15 @@ def test_every_case_with_a_check_file_is_covered() -> None:
 
 
 @pytest.mark.parametrize("case_id", CASES)
-def test_each_budget_holds_its_reference_runs_writes_and_twice_its_reads(case_id: str) -> None:
+def test_each_budget_holds_its_reference_runs_writes_and_twice_its_reads(case_id: str, tmp_path: Path) -> None:
     case = runner.load_case(case_id)
     correct = importlib.import_module(f"agents.scripted.{cli.scripted_module(case_id)}").correct
-    result = runner.run(case, correct, agent_version=None)
+    store = MemoryStore(tmp_path / "memory.db")  # memory cases' checks read it; the others ignore it
+    result = runner.run(case, correct, agent_version=None, memory_store=store)
     if result.downtime_world is not None:  # C07 completes through gm resume
-        result = runner.run(case, correct, agent_version=None, sim=result.downtime_world, prior_usage=result.usage)
+        result = runner.run(
+            case, correct, agent_version=None, sim=result.downtime_world, prior_usage=result.usage, memory_store=store
+        )
     writes = sum(call.tool in WRITES for call in result.trace)
     reads = len(result.trace) - writes
     demand = writes + 2 * reads

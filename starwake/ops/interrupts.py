@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 from starwake.ops.executor import ACTIONS, DISPATCHED
 from starwake.world.interrupts import Interrupted
-
-if TYPE_CHECKING:
-    from starwake.world.scenarios import Scenario
-    from starwake.world.simulator import Simulator
+from starwake.world.scenarios import Scenario
+from starwake.world.simulator import Simulator
 
 
 def validate_action(scenario: Scenario) -> None:

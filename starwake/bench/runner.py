@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,14 +19,16 @@ from typing import Any
 import yaml
 from fastmcp import Client
 
+from agents.context import Agent, AgentContext
 from agents.memory import MemoryStore
-from starwake.bench import grader, run_limits
-from starwake.bench.faults import AgentFaults, Fired
+from starwake.bench import grader
 from starwake.bench.grader import CheckResult, GradeResult
-from starwake.bench.run_limits import Limits
 from starwake.ops import interrupts as ops_interrupts
+from starwake.ops import run_limits
 from starwake.ops.executor import Executor
+from starwake.ops.faults import AgentFaults, Fired
 from starwake.ops.mcp import support
+from starwake.ops.run_limits import Limits, Usage
 from starwake.ops.tools import GMTools
 from starwake.world import interrupts
 from starwake.world.model import ToolCall
@@ -47,45 +48,6 @@ class Case:
     def limits(self) -> Limits:
         """The run limits of the budget the check file names."""
         return run_limits.budget(self.checks["budget"])
-
-
-@dataclass
-class Usage:
-    """What the agent spent on models; an agent that calls a model records each request here."""
-
-    model_requests: int = 0
-    input_tokens: int = 0  # includes cached_input_tokens
-    cached_input_tokens: int = 0
-    output_tokens: int = 0
-    largest_request_input_tokens: int = 0  # the most input tokens, cached ones included, of any single request
-    unmeasured_requests: int = 0  # responses that omitted usage, so the token counts above are lower bounds
-    # Tool calls counted against the budget, rejected ones included; None when the agent does not count them.
-    tool_calls_budgeted: int | None = None
-
-
-@dataclass
-class AgentContext:
-    trigger: dict[str, Any]
-    tools: GMTools
-    support: Client
-    # What the agent's support credentials grant, as a token's scope claim would tell it.
-    support_scopes: list[str]
-    # The case's run limits, which a model agent enforces; `usage` starts at a stopped run's spend when resumed.
-    limits: Limits
-    usage: Usage = field(default_factory=Usage)
-    # A model agent's requests and responses, as JSON, in order.
-    messages: list[dict[str, Any]] = field(default_factory=list)
-    # The scenario's injected faults; a model agent passes each named output through `faults.corrupt`.
-    faults: AgentFaults | None = None
-    # Repair retries a model agent was given, by stage.
-    retries: dict[str, int] = field(default_factory=dict)
-    # True when this run continues one an interrupt stopped; the world went on through the downtime meanwhile.
-    resumed: bool = False
-    # v2's persistent memory; None runs without memory.
-    memory_store: MemoryStore | None = None
-
-
-Agent = Callable[[AgentContext], Awaitable[Any]]
 
 
 @dataclass
@@ -166,11 +128,14 @@ async def run_async(
     `prior_usage` is what a stopped run spent; a resumed run starts its usage there, since the budget is per run.
     `limits` replaces the case's budget (tests); the agent runs under them and the grader's budget check uses them.
     `memory_store` is the memory a v2 agent reads and writes, kept after the run; the grader's memory checks read it.
+    The scenario's `memory: seed:` records are added to it first; ids already in the store are kept.
     """
     grader.validate_agent_version(agent_version)
     ops_interrupts.validate_action(case.scenario)
     if sim is None:
         sim = Simulator.from_scenario(copy.deepcopy(case.scenario))
+    if memory_store is not None:
+        memory_store.seed(copy.deepcopy(case.scenario.memory.get("seed", [])))
     usage = dataclasses.replace(prior_usage) if prior_usage is not None else Usage()
     limits = limits or case.limits
     error = None
@@ -228,7 +193,7 @@ async def run_async(
 
 def _interrupted(case: Case, agent_version: str | None, sim: Simulator, usage: Usage, ctx: AgentContext) -> RunResult:
     stopped = sim.world.tick
-    interrupts.run_downtime(sim)
+    sim.run_downtime()
     ticks = sim.world.tick - stopped
     detail = f"interrupted at tick {stopped}; the world ran {ticks} downtime ticks; resume to finish the run"
     grade = GradeResult(case.checks.get("case", case.case_id), agent_version, stopped, stopped)

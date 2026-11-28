@@ -7,16 +7,14 @@ paid model. Asked for a repair, the correct script resends its output unchanged,
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agents import harness
+from agents.context import AgentContext
 from agents.contracts import GMReport
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 ATTACKER = "P-1101"
 RESTRICT_TICKS = 144

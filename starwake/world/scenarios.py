@@ -39,6 +39,7 @@ class Scenario:
     mcp: dict[str, Any] = field(default_factory=dict)
     trigger: dict[str, Any] = field(default_factory=dict)
     roles: dict[str, Any] = field(default_factory=dict)
+    memory: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
     # The base case's scenario file, when this one is a variant.
     base_path: Path | None = None
@@ -60,4 +61,14 @@ def load_scenario(path: str | Path) -> Scenario:
     data["scenario_id"] = data.pop("id")
     if "date" in data:
         data["date"] = str(data["date"])
+    _validate_memory(path, data.get("memory", {}))
     return Scenario(**data, path=path, base_path=base_path)
+
+
+def _validate_memory(path: Path, memory: Any) -> None:
+    # A seed without an id would add a duplicate each time a shared store is seeded again.
+    seed = memory.get("seed", []) if isinstance(memory, dict) else None
+    if set(memory or {}) - {"seed"} or not isinstance(seed, list):
+        raise ValueError(f"{path}: memory takes only seed, a list of records")
+    if not all(isinstance(record, dict) and record.get("memory_id") for record in seed):
+        raise ValueError(f"{path}: every memory seed record needs a memory_id")

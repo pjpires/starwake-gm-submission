@@ -26,7 +26,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from agents import harness
-from starwake.bench import run_limits, runner
+from starwake.bench import runner
+from starwake.ops import run_limits
 from starwake.ops.tools import load_rulebook
 from starwake.world.model import AuditEntry, ToolCall
 from starwake.world.simulator import Simulator
@@ -585,7 +586,7 @@ def test_a_resumed_run_stops_at_the_limits_both_parts_share(
     then: Step,
     limits: run_limits.Limits | None,
     reason: str,
-    spent: Callable[[runner.Usage], bool],
+    spent: Callable[[run_limits.Usage], bool],
 ) -> None:
     agent = harness.agent(FunctionModel(Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), then)))
     stopped = runner.run(interrupted, agent, agent_version="v1", limits=limits)

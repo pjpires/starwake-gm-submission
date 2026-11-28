@@ -9,12 +9,10 @@ Recovering the duplicated cargo is out of scope and reported as a limitation.
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
+from agents.context import AgentContext
 from agents.scripted import with_approval
-
-if TYPE_CHECKING:  # the runner loads the grader, which agent code never imports
-    from starwake.bench.runner import AgentContext
 
 FLAG = "fleet_recall_v2"
 MULTIPLIER = "recall_cargo_multiplier"

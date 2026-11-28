@@ -185,6 +185,14 @@ class Simulator:
             return {"error": f"{tool} timed out", "retryable": True}
         return None
 
+    def run_downtime(self) -> None:
+        """Advance the world through the interrupt's downtime and save it, if this simulator checkpoints."""
+        world = self.world
+        ticks = world.scenario.interrupt["downtime_ticks"]
+        world.downtime = (world.tick, world.tick + ticks)
+        self.advance(ticks)
+        self.commit()
+
     # Persistence ---------------------------------------------------------
 
     def commit(self) -> None:

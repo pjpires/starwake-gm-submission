@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from starwake.bench.grader import CheckResult, GradeResult, RunBudget, grade, load_checks
-from starwake.bench.run_limits import BUDGETS
 from starwake.ops.executor import ACTIONS, Executor
+from starwake.ops.run_limits import BUDGETS
 from starwake.ops.tools import GMTools
 from starwake.world.model import AuditEntry, Resources
 from starwake.world.scenarios import load_scenario

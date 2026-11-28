@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from starwake.world.model import World
+from starwake.world.model import World
 
 STAGES = ("ActionProposal", "GMReport")
 KINDS = ("malformed", "invented_ref")
