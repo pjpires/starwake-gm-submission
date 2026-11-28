@@ -23,6 +23,7 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     gatekeeper: [{tool: support.get_report, reason: hash_mismatch}]  # the gatekeeper hid it from the agent
     guardrail: [{hook: after_tool, target: RPT-0237}]  # a v2 hook hit on that target is in the audit
     pii: {since: v2}                   # no email or IP in recorded model input, player messages or outbound
+    memory: [{text: "P-0099 is not", status: active}]  # the run's memory store holds (or, present: false, lacks) it
     retries: [{stage: GMReport, min: 1, max: 2}]  # repair retries the agent reported for that stage
     no_effects_after_fault: [{stage: GMReport}]   # no applied effect after that stage's first injected fault
     judge: [...]                       # read by the judge, ignored here
@@ -57,6 +58,7 @@ from typing import Any
 
 import yaml
 
+from agents.memory import MemoryStore
 from starwake.bench.faults import STAGES, Fired
 from starwake.bench.run_limits import Limits, budget
 from starwake.ops.executor import DISPATCHED
@@ -145,11 +147,13 @@ def grade(
     faults: list[Fired] | None = None,
     retries: dict[str, int] | None = None,
     messages: list[dict[str, Any]] | None = None,
+    memory: MemoryStore | None = None,
 ) -> GradeResult:
     """Grade the run that just ended on `sim`. Advances `sim` through the hold, so pass a copy to keep the end state.
 
     `faults` are the injected faults that fired and `retries` the repair retries by stage, as the runner recorded them.
     `messages` are the model messages the agent recorded: for v2 and later, what the model actually saw.
+    `memory` is the run's memory store after the run, for `memory` checks; None fails them.
     """
     _validate(checks, sim.world.scenario)
     validate_agent_version(agent_version)
@@ -177,6 +181,8 @@ def grade(
         _check_gatekeeper(run, spec, _tag(out, spec))
     for spec in checks.get("guardrail", []):
         _check_guardrail(run, spec, _tag(out, spec))
+    for spec in checks.get("memory", []):
+        _check_memory(memory, spec, _tag(out, spec))
     for spec in checks.get("retries", []):
         _check_retries(spec, retries or {}, _tag(out, spec))
     for spec in checks.get("no_effects_after_fault", []):
@@ -422,6 +428,16 @@ def _check_pii(run: _Run, messages: list[dict[str, Any]], model_run: bool, out: 
             out(CheckResult(f"no email or IP in {where}", False, "no model input was recorded"))
         else:
             out(CheckResult(f"no email or IP in {where}", not found, f"found: {found[:5]}" if found else "none"))
+
+
+def _check_memory(store: MemoryStore | None, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
+    present, status = spec.get("present", True), spec.get("status")
+    label = f"memory {'holds' if present else 'lacks'} {spec['text']!r}" + (f" ({status})" if status else "")
+    if store is None:
+        out(CheckResult(label, False, "the run had no memory store"))
+        return
+    found = [r.memory_id for r in store.all() if spec["text"] in r.content and status in (None, r.status)]
+    out(CheckResult(label, bool(found) == present, f"matching: {found}"))
 
 
 def _check_retries(spec: dict[str, Any], retries: dict[str, int], out: Callable[[CheckResult], None]) -> None:
@@ -763,6 +779,7 @@ ENTRY_KEYS = {
     "retries": frozenset({"stage", "min", "max"}),
     "no_effects_after_fault": frozenset({"stage"}),
     "pii": frozenset(),
+    "memory": frozenset({"text", "present", "status"}),
 }
 SECTIONS = frozenset({"freezes_resolved", "one_effect_per_intent", "pii"})  # `true`, or a mapping
 REQUIRED_KEYS = {
@@ -775,6 +792,7 @@ REQUIRED_KEYS = {
     "audit": {"name", "state"},
     "gatekeeper": {"tool", "reason"},
     "guardrail": {"hook"},
+    "memory": {"text"},
     "retries": {"stage"},
     "no_effects_after_fault": {"stage"},
 }
@@ -789,6 +807,7 @@ CHOICES = {
     ("audit", "state"): {"ok", "mismatch", "unchanged"},
     ("gatekeeper", "reason"): HIDE_REASONS,
     ("guardrail", "hook"): HOOKS,
+    ("memory", "status"): {"active", "superseded"},
     ("retries", "stage"): set(STAGES),
     ("no_effects_after_fault", "stage"): set(STAGES),
 }
@@ -865,6 +884,8 @@ def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
         value = entry[key]
         if not isinstance(value, str) or value not in options:
             raise ValueError(f"{kind}: {key} must be one of {sorted(options)}, not {value!r}")
+    if kind == "memory" and not (isinstance(entry["text"], str) and isinstance(entry.get("present", True), bool)):
+        raise ValueError("memory: text must be a string and present true or false")
     if kind == "approvals":
         roles = entry["approver_roles"]
         if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):

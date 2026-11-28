@@ -146,6 +146,19 @@ def test_version_totals_cover_only_the_cases_every_version_ran() -> None:
     assert "Left out of those totals: C11 only in v2." in out
 
 
+def test_runs_of_one_version_with_different_memory_stores_are_not_reported_together() -> None:
+    def v2(store: str) -> dict[str, Any]:
+        check = {"name": "status escalated", "passed": True, "detail": "", "since": "v1"}
+        return record("C01", "PASS", 10, agent_version="v2", checks=[check], memory={"store": store})
+
+    with pytest.raises(report.Mixed, match="runs of C01 v2 differ in memory store"):
+        report.render({"a": v2("fresh"), "b": v2("off")}, "t", cli.estimated_cost)
+
+    assert "v2: 1/1 runs pass" in report.render(
+        {"a": record("C01", "PASS", 10), "b": v2("fresh")}, "t", cli.estimated_cost
+    )
+
+
 def test_a_non_v1_run_without_since_tags_is_refused_and_a_v1_run_is_not() -> None:
     with pytest.raises(report.Mixed, match="predate since tags"):
         report.render({"a": record("C02", "PASS", 10, agent_version="v2")}, "t", cli.estimated_cost)

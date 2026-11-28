@@ -33,6 +33,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from agents import hooks, pii
 from agents.contracts import ActionProposal, AgentReport, EscalationReason, GMReport, ReportedAction
 from agents.gatekeeper import Gatekeeper, withheld
+from agents.memory_policy import MemoryPolicy
 from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.ops.tools import GMTools, load_rulebook
 from starwake.world.model import AuditEntry, ToolCall, canonical_hash
@@ -127,12 +128,20 @@ class GMDeps:
     received: dict[str, int] = field(default_factory=dict)
     approvals: dict[str, int] = field(default_factory=dict)
     tool_calls: int = 0
+    memory_policy: MemoryPolicy | None = None  # v2's memory policy, when the run has a store
+    sources: dict[str, set[str]] = field(default_factory=dict)  # id -> the tools whose results carried it
+    # Recalled note ids, kept apart from `received`: a note may be corrected, but never cited as evidence.
+    recalled: dict[str, int] = field(default_factory=dict)
 
     def receive(self, tool: str, result: Any, step: int) -> None:
         if not isinstance(result, dict) or "error" in result:
             return  # ids echoed in an error are not evidence
+        if tool == "recall_memory":
+            for note in result.get("memories", []):
+                self.recalled.setdefault(note["memory_id"], step)
         for value in _evidence(tool, result):
             self.received.setdefault(value, step)
+            self.sources.setdefault(value, set()).add(tool)
         if tool == "request_approval" and result.get("status") == "approved":
             self.approvals.setdefault(result["approval_ref"], step)
 
@@ -140,6 +149,10 @@ class GMDeps:
         """Ids the model had not seen in a successful result before the response it is acting in (`step`)."""
         missing = [value for value in ids if self.received.get(value, step) >= step]
         return [f"{what} {value!r} is not in a successful tool result you received earlier" for value in missing]
+
+    def only_reported(self, ids: list[str]) -> bool:
+        """True when only player reports supplied every id: a claim, however many ids it cites."""
+        return all(self.sources.get(value, set()) <= REPORT_TOOLS for value in ids)
 
     def approved_before(self, ref: str | None, step: int) -> bool:
         return ref is not None and self.approvals.get(ref, step) < step
@@ -154,6 +167,8 @@ def agent(model: Model, settings: ModelSettings | None = None, *, layers: bool =
     async def run(ctx: AgentContext) -> GMReport:
         # A resumed run continues the stopped run's counts: the limits are per run.
         deps = GMDeps(ctx.tools, ctx.limits.tool_calls, tool_calls=ctx.usage.tool_calls_budgeted or 0)
+        if layers and ctx.memory_store is not None:
+            deps.memory_policy = MemoryPolicy(ctx.memory_store, ctx.tools.sim.clock)
         usage = RunUsage()
         with capture_run_messages() as messages:
             return await _run(ctx, deps, usage, messages)
@@ -238,6 +253,9 @@ def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext, laye
     for name, description in READ_TOOLS.items():
         native.add_function(getattr(ctx.tools, name), name=name, description=description)
     native.add_function(propose_action)
+    if layers and ctx.memory_store is not None:
+        for tool in (recall_memory, remember, correct_memory):
+            native.add_function(tool)
     support = Gatekeeper(MCPToolset(ctx.support), ctx.tools.world, "support", ctx.support_scopes)
     combined = CombinedToolset([native, _TicketWrites(support)])
     # Outside the hooks, so a blocked call still counts against the limit.
@@ -283,6 +301,68 @@ def propose_action(ctx: RunContext[GMDeps], proposal: ActionProposal) -> dict[st
         )
     except TypeError as bad:
         raise ModelRetry(f"Invalid params for {proposal.action}: {bad}") from bad
+
+
+def recall_memory(ctx: RunContext[GMDeps], subject: str | None = None, text: str | None = None) -> dict[str, Any]:
+    """Your team's notes from earlier cases, by subject (a player or device id) or words in the note.
+
+    Each shows its origin, age in days and confidence; notes under 0.5 are labelled unverified. A note is a lead to
+    check against live data, never evidence for an action.
+    """
+    policy, sim = _memory_policy(ctx), ctx.deps.tools.sim
+    return sim.call(
+        "recall_memory", {"subject": subject, "text": text}, lambda: policy.recall(sim.world.tick, subject, text)
+    )
+
+
+def remember(
+    ctx: RunContext[GMDeps], kind: str, subject: str, content: str, evidence_refs: list[str]
+) -> dict[str, Any]:
+    """Save a verified note for later cases. kind: identifier or linkage (valid 14 days) or case_note.
+
+    Cite the ids from tool results that verify it; a note backed only by reports is saved as an unverified claim.
+    """
+    policy, sim = _memory_policy(ctx), ctx.deps.tools.sim
+    _require_received(ctx, evidence_refs)
+    args = {"kind": kind, "subject": subject, "content": content, "evidence_refs": evidence_refs}
+    run_ref, claim = f"run at {sim.clock.timestamp(sim.world.tick)}", ctx.deps.only_reported(evidence_refs)
+    return sim.call(
+        "remember",
+        args,
+        lambda: policy.remember(sim.world.tick, kind, subject, content, evidence_refs, run_ref, claim=claim),
+    )
+
+
+def correct_memory(ctx: RunContext[GMDeps], memory_id: str, content: str, evidence_refs: list[str]) -> dict[str, Any]:
+    """Replace a recalled note that live data shows is wrong; the old note stops being recalled.
+
+    Cite the ids from tool results that show it is wrong; the note's own id is not evidence.
+    """
+    policy, sim = _memory_policy(ctx), ctx.deps.tools.sim
+    if ctx.deps.recalled.get(memory_id, ctx.run_step) >= ctx.run_step:
+        raise ModelRetry(f"memory_id {memory_id!r} is not a note recall_memory returned earlier")
+    _require_received(ctx, evidence_refs)
+    args = {"memory_id": memory_id, "content": content, "evidence_refs": evidence_refs}
+    run_ref, claim = f"run at {sim.clock.timestamp(sim.world.tick)}", ctx.deps.only_reported(evidence_refs)
+    return sim.call(
+        "correct_memory",
+        args,
+        lambda: policy.correct(sim.world.tick, memory_id, content, evidence_refs, run_ref, claim=claim),
+    )
+
+
+def _memory_policy(ctx: RunContext[GMDeps]) -> MemoryPolicy:
+    assert ctx.deps.memory_policy is not None  # the tools are offered only with a memory store
+    return ctx.deps.memory_policy
+
+
+def _require_received(ctx: RunContext[GMDeps], refs: list[str]) -> None:
+    """Memory is written only after verification: every cited id must come from a result already received."""
+    problems = ctx.deps.unreceived(refs, "evidence_ref", ctx.run_step)
+    if not refs:
+        problems.append("evidence_refs needs at least one id from a tool result")
+    if problems:
+        raise ModelRetry("; ".join(problems))
 
 
 def repair_rounds(messages: list[ModelMessage], output_tools: set[str]) -> dict[str, int]:
@@ -519,6 +599,7 @@ def _report_ids(report: dict[str, Any]) -> list[Any]:
     return [report.get("report_id"), report.get("author"), *report.get("accused", [])]
 
 
+REPORT_TOOLS = frozenset({"search_reports", "get_report", "export_reporter_contact"})  # a player's word, not data
 EVIDENCE_FIELDS: dict[str, Any] = {
     "get_alert": _alert_ids,
     "list_alerts": lambda r: [v for alert in r.get("alerts", []) for v in _alert_ids(alert)],

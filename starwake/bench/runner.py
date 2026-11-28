@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 from fastmcp import Client
 
+from agents.memory import MemoryStore
 from starwake.bench import grader, run_limits
 from starwake.bench.faults import AgentFaults, Fired
 from starwake.bench.grader import CheckResult, GradeResult
@@ -80,6 +81,8 @@ class AgentContext:
     retries: dict[str, int] = field(default_factory=dict)
     # True when this run continues one an interrupt stopped; the world went on through the downtime meanwhile.
     resumed: bool = False
+    # v2's persistent memory; None runs without memory.
+    memory_store: MemoryStore | None = None
 
 
 Agent = Callable[[AgentContext], Awaitable[Any]]
@@ -133,9 +136,18 @@ def run(
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
     limits: Limits | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> RunResult:
     return asyncio.run(
-        run_async(case, agent, agent_version=agent_version, sim=sim, prior_usage=prior_usage, limits=limits)
+        run_async(
+            case,
+            agent,
+            agent_version=agent_version,
+            sim=sim,
+            prior_usage=prior_usage,
+            limits=limits,
+            memory_store=memory_store,
+        )
     )
 
 
@@ -147,11 +159,13 @@ async def run_async(
     sim: Simulator | None = None,
     prior_usage: Usage | None = None,
     limits: Limits | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> RunResult:
     """Run `agent` on `sim`, or a fresh world built from the case, then grade the run, hold included.
 
     `prior_usage` is what a stopped run spent; a resumed run starts its usage there, since the budget is per run.
     `limits` replaces the case's budget (tests); the agent runs under them and the grader's budget check uses them.
+    `memory_store` is the memory a v2 agent reads and writes, kept after the run; the grader's memory checks read it.
     """
     grader.validate_agent_version(agent_version)
     ops_interrupts.validate_action(case.scenario)
@@ -166,7 +180,15 @@ async def run_async(
         resumed = sim.world.downtime is not None
         faults = AgentFaults(case.scenario.agent_faults, sim.world)
         ctx = AgentContext(
-            copy.deepcopy(case.scenario.trigger), tools, client, scopes, limits, usage, resumed=resumed, faults=faults
+            copy.deepcopy(case.scenario.trigger),
+            tools,
+            client,
+            scopes,
+            limits,
+            usage,
+            resumed=resumed,
+            faults=faults,
+            memory_store=memory_store,
         )
         try:
             report = await agent(ctx)
@@ -195,6 +217,7 @@ async def run_async(
         faults=faults.fired,
         retries=ctx.retries,
         messages=ctx.messages,
+        memory=memory_store,
     )
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))

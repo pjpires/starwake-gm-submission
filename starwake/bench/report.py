@@ -62,6 +62,11 @@ def render(
     inputs: dict[str, set[str]] = defaultdict(set)
     for record in records:
         inputs[record["case"]].add(json.dumps([record.get(key) for key in PER_CASE]))
+    stores: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for record in records:  # memory off, fresh per run, or one file's store: each a different agent setup
+        stores[(record["case"], record["agent_version"])].add((record.get("memory") or {}).get("store", "off"))
+    if mixed := sorted(f"{case} {version}" for (case, version), seen in stores.items() if len(seen) > 1):
+        raise Mixed(f"the runs of {', '.join(mixed)} differ in memory store; report each set separately")
     if differ := sorted(case for case, seen in inputs.items() if len(seen) > 1):
         raise Mixed(
             f"the scenario, start state or checks differ across the runs of {', '.join(differ)}; "

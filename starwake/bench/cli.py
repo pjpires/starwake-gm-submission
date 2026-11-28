@@ -13,7 +13,9 @@ import importlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -27,6 +29,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from agents import gatekeeper, harness
+from agents.memory import MemoryStore
 from agents.versions import VERSIONS
 from starwake.bench import provenance, report, runner
 from starwake.world.simulator import Simulator
@@ -61,6 +64,10 @@ def main(
         action="store_true",
         help="Run a model on uncommitted changes or outside git; not for baseline runs.",
     )
+    run_command.add_argument(
+        "--memory",
+        help="v2 and later: a memory store file kept across runs, or 'off'. Default: an empty store per run.",
+    )
     resume_command = commands.add_parser("resume", help="Continue an interrupted run in the world it left.")
     resume_command.add_argument("run_id", help="The run file name without .json, as gm run printed it.")
     resume_command.add_argument(
@@ -79,6 +86,9 @@ def main(
             print(f"Cannot report these runs together: {mixed}", file=sys.stderr)
             return 2
         return 0
+    if getattr(args, "memory", None) is not None and args.agent in ("scripted", "v1"):
+        print(f"--memory is for v2 and later; {args.agent} has no memory. Nothing was run.", file=sys.stderr)
+        return 2
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
     sim = prior_usage = stopped_run = None
@@ -173,24 +183,71 @@ def main(
             file=sys.stderr,
         )
         return 2
+    memory, checkpoint = getattr(args, "memory", None), None
+    if stopped_run is not None:
+        memory, checkpoint, problem = resumed_memory(stopped_run, runs_dir / f"{args.run_id}.memory.db")
+        if problem:
+            print(f"Run {args.run_id} cannot be resumed: {problem}. Nothing was run.", file=sys.stderr)
+            return 2
     batch_id = uuid.uuid4().hex
     repeat = args.repeat if args.command == "run" else 1
     records = []
     for index in range(1, repeat + 1):
-        # A resumed run's limits equal the stopped run's, checked above.
-        result = runner.run(case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage)
-        batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
-        record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
-        if sim is not None:
-            record["resumed_from"] = args.run_id
-        path = write_run_file(runs_dir, record)
-        print_summary(record, path)
-        if result.downtime_world is not None:
-            result.downtime_world.save(path.with_suffix(".pkl"))
-            print(f"interrupted; continue with: gm resume {path.stem}")
+        with tempfile.TemporaryDirectory() as scratch:
+            store = memory_store(args.agent, memory, Path(scratch), checkpoint)
+            before = store.snapshot() if store is not None else None
+            # A resumed run's limits equal the stopped run's, checked above.
+            result = runner.run(
+                case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage, memory_store=store
+            )
+            after = store.snapshot() if store is not None else None
+            batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
+            record = run_record(args.case, args.agent, result, model, settings, inputs={**batch, **inputs})
+            kind = memory or ("off" if store is None else "fresh")
+            record["memory"] = {"store": kind, "before": before, "after": after}
+            if sim is not None:
+                record["resumed_from"] = args.run_id
+            path = write_run_file(runs_dir, record)
+            print_summary(record, path)
+            if result.downtime_world is not None:
+                result.downtime_world.save(path.with_suffix(".pkl"))
+                if store is not None and kind == "fresh":  # the per-run store is deleted with `scratch`
+                    shutil.copyfile(store.path, path.with_suffix(".memory.db"))
+                print(f"interrupted; continue with: gm resume {path.stem}")
         records.append(record)
     print_total(records)
     return 0 if all(record["verdict"] == "PASS" for record in records) else 1
+
+
+def memory_store(agent: str, memory: str | None, scratch: Path, checkpoint: Path | None = None) -> MemoryStore | None:
+    """v1 and scripted runs have no memory; v2 gets `memory`'s store, none for 'off', or a per-run one in `scratch`.
+
+    A per-run store starts empty, or as a copy of an interrupted run's `checkpoint`.
+    """
+    if agent in ("scripted", "v1") or memory == "off":
+        return None
+    if memory is not None:
+        return MemoryStore(Path(memory))
+    if checkpoint is not None:
+        shutil.copyfile(checkpoint, scratch / "memory.db")
+    return MemoryStore(scratch / "memory.db")
+
+
+def resumed_memory(stopped_run: dict[str, Any], checkpoint: Path) -> tuple[str | None, Path | None, str | None]:
+    """The stopped run's memory as `memory_store` takes it (store, checkpoint), or why it cannot continue.
+
+    The store must be as the run left it, or one run would read two memories.
+    """
+    saved = stopped_run.get("memory") or {"store": "off"}  # run files from before memory had none
+    if saved["store"] == "off":
+        return "off", None, None
+    fresh = saved["store"] == "fresh"
+    path = checkpoint if fresh else Path(saved["store"])
+    if not path.is_file():
+        return None, None, f"its memory store {path} is missing"
+    if MemoryStore(path).snapshot() != saved["after"]:
+        return None, None, f"its memory store {path} changed after the run stopped"
+    return (None, path, None) if fresh else (saved["store"], None, None)
 
 
 def scripted_module(case: str) -> str:
