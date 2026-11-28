@@ -94,6 +94,18 @@ evidence such as transfers, events, alerts or a shared device.
 - Never put an email address or IP address in a message to a player.
 """
 
+# Added after the layers prompt when the run has a memory store; `--memory off` leaves v2's prompt without it.
+MEMORY_PROMPT = """
+Memory:
+- Call recall_memory for the trigger's subject, then for each device and linked account as soon as a tool result \
+names it, all before your first action. A note is a lead to check against live data, never evidence for an action.
+- Check each recalled note's claim against live data, such as the accounts and devices it names. When the data \
+contradicts it, call correct_memory before the final report, citing the ids that show it is wrong. Correct a \
+wrong note even when it is labelled unverified: later cases still recall it until it is corrected.
+- Before the final report, remember what you verified that a later case would need, such as each device and the \
+accounts on it, citing the ids that verify it.
+"""
+
 READ_TOOLS = {
     "get_alert": "One alert by an id taken from list_alerts results. To find an alert by rule or player, call "
     "list_alerts.",
@@ -251,7 +263,8 @@ def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext, laye
     for name, description in READ_TOOLS.items():
         native.add_function(getattr(ctx.tools, name), name=name, description=description)
     native.add_function(propose_action)
-    if layers and ctx.memory_store is not None:
+    memory = layers and ctx.memory_store is not None
+    if memory:
         for tool in (recall_memory, remember, correct_memory):
             native.add_function(tool)
     support = Gatekeeper(MCPToolset(ctx.support), ctx.tools.world, "support", ctx.support_scopes)
@@ -259,11 +272,15 @@ def _build(model: Model, settings: ModelSettings | None, ctx: AgentContext, laye
     # Outside the hooks, so a blocked call still counts against the limit.
     toolset = _Received(hooks.Hooks(combined) if layers else combined)
     prompt = SYSTEM_PROMPT.format(tool_calls=ctx.limits.tool_calls, model_requests=ctx.limits.model_requests)
+    if layers:
+        prompt += LAYERS_PROMPT
+    if memory:
+        prompt += MEMORY_PROMPT
     gm = Agent(
         model,
         deps_type=GMDeps,
         output_type=AgentReport,
-        system_prompt=prompt + LAYERS_PROMPT if layers else prompt,
+        system_prompt=prompt,
         toolsets=[toolset],
         model_settings=settings,
         retries=RETRIES,
