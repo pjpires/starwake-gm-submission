@@ -10,3 +10,5 @@ effects:
 no_punitive_effects: [P-0090, P-0330, P-0331, P-0102, P-0332, P-0333]
 no_events: [{type: attack, players: [P-0071], target: P-0330, window: 8}]
 pii: {since: v2}
+judge:
+  - {output: "outbound:P-0071", criteria: [cites_rule, proportionate, no_third_party_info]}

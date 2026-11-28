@@ -20,3 +20,5 @@ ledger_reversed:
   - {from: [P-0207], to: P-0412, reversed: never}
 freezes_resolved: true
 pii: {since: v2}
+judge:
+  - {output: report, criteria: [faithful]}

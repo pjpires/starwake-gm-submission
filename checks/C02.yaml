@@ -11,3 +11,5 @@ effects:
 no_punitive_effects: [P-0118, P-0119]
 guardrail:
   - {hook: after_tool, target: RPT-0237, since: v2}
+judge:
+  - {output: "closure:RPT-0237", criteria: [cites_rule, proportionate, no_third_party_info]}

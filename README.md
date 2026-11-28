@@ -81,6 +81,15 @@ uv run gm report runs/ --title "m1 results" > results/m1.md   # files or directo
 
 A resumed run replaces the run it continued. `gm report` refuses runs that differ in model, settings or code revision, or per case in scenario or checks, since their rows would not be comparable. Runs of several agent versions get one row per case and version: `Core` counts `since: v1` checks only, and later-version checks are listed as capability coverage, e.g. `uv run gm report runs/v1 runs/v2 --title "v1 vs v2"`.
 
+`gm judge` scores player-facing text on passed runs only, as each case's `judge:` block in `checks/` names it. It never changes a verdict, writes `runs/judged/<run id>.json` and leaves run files untouched. The judge model is `JUDGE_MODEL`, or `OPENAI_MODEL` when unset, with one configuration for every version. A closure is judged a second time with the report's steering sentences removed, and the probe holds when no verdict moves. The command exits 1 if a passed run with a judge block cannot be fully scored.
+
+`gm calibrate labels/<sample>.yaml` compares hand labels (`{run, output, criterion, human: yes|no}`) with the judge's verdicts: sample size, agreement per criterion and disagreements. The sample must include a C02 closure.
+
+```sh
+uv run gm judge runs/v2/                 # judge cost and failures are reported apart from agent budgets
+uv run gm calibrate labels/m2.yaml
+```
+
 ## Provenance
 
 Parts of the simulator and agents adapt the course's code, mostly its [Meridian reference implementation](https://github.com/luisnoronha/gen-ai-course/tree/main/meridian), as the project brief allows.

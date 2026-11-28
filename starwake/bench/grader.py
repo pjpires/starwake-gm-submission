@@ -59,6 +59,7 @@ from typing import Any
 import yaml
 
 from agents.memory import MemoryStore
+from starwake.bench import judge
 from starwake.bench.faults import STAGES, Fired
 from starwake.bench.run_limits import Limits, budget
 from starwake.ops.executor import DISPATCHED
@@ -822,6 +823,8 @@ def _validate(checks: Any, scenario: Scenario | None) -> None:
         raise ValueError(f"Unknown check types: {sorted(unknown)}")
     if "budget" in checks:
         budget(checks["budget"])
+    if "judge" in checks:
+        judge.validate_block(checks["judge"])
     hold_ticks = checks.get("hold_ticks", 0)
     if type(hold_ticks) is not int or hold_ticks < 0:
         raise ValueError("hold_ticks must be a non-negative integer")

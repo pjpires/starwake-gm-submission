@@ -7,6 +7,7 @@ summarises run files as Markdown. The README covers run files and the environmen
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import functools
 import importlib
@@ -22,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
 from dotenv import dotenv_values
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
@@ -31,7 +33,7 @@ from pydantic_ai.settings import ModelSettings
 from agents import gatekeeper, harness
 from agents.memory import MemoryStore
 from agents.versions import VERSIONS
-from starwake.bench import provenance, report, runner
+from starwake.bench import judge, provenance, report, runner
 from starwake.world.simulator import Simulator
 
 DEFAULT_MODEL = "gpt-5.6-luna"
@@ -78,7 +80,17 @@ def main(
     report_command = commands.add_parser("report", help="Summarise run files as Markdown, for a milestone's results.")
     report_command.add_argument("paths", nargs="+", type=Path, help="Run files, or directories of them.")
     report_command.add_argument("--title", required=True, help="The report's heading, e.g. 'm1 results'.")
+    judge_command = commands.add_parser("judge", help="Score passed runs' player-facing text with the narrow judge.")
+    judge_command.add_argument("paths", nargs="+", type=Path, help="Run files, or directories of them.")
+    judge_command.add_argument("--out", type=Path, default=runs_dir / "judged", help="Where judge files go.")
+    calibrate_command = commands.add_parser("calibrate", help="Agreement between hand labels and the judge.")
+    calibrate_command.add_argument("labels", type=Path, help="YAML list of {run, output, criterion, human: yes|no}.")
+    calibrate_command.add_argument("--judged", type=Path, default=runs_dir / "judged", help="The judge files.")
     args = parser.parse_args(argv)
+    if args.command == "judge":
+        return judge_runs(args.paths, args.out, model, env_file, cases_root)
+    if args.command == "calibrate":
+        return calibrate(args.labels, args.judged)
     if args.command == "report":
         try:
             print(report.render(report.load(args.paths), args.title, estimated_cost, cases_root), end="")
@@ -219,6 +231,94 @@ def main(
     return 0 if all(record["verdict"] == "PASS" for record in records) else 1
 
 
+def judge_runs(paths: list[Path], out: Path, model: Model | None, env_file: Path | None, cases_root: Path) -> int:
+    """Judge each final run whose case has a `judge:` block into `<out>/<run id>.json`; run files stay untouched."""
+    runs = report.load(paths)
+    resumed = {run.get("resumed_from") for run in runs.values()}
+    blocks = {}
+    for case in sorted({run["case"] for run in runs.values()}):
+        blocks[case] = runner.load_case(case, cases_root).checks.get("judge")
+    if model is None:
+        try:
+            model, _ = openai_model(env_file or Path.cwd() / ".env", "JUDGE_MODEL")
+        except MissingKey as missing:
+            print(missing, file=sys.stderr)
+            return 2
+
+    def cost(usage: Any) -> float | None:
+        spent = {"input_tokens": usage.input_tokens, "cached_input_tokens": usage.cache_read_tokens}
+        return estimated_cost(model.model_name, {**spent, "output_tokens": usage.output_tokens})
+
+    out.mkdir(parents=True, exist_ok=True)
+    results = []
+    for run_id, run in sorted(runs.items()):
+        if run_id in resumed or not blocks[run["case"]]:
+            continue
+        result = {"run": run_id, **asyncio.run(judge.judge_run(run, blocks[run["case"]], model, cost))}
+        (out / f"{run_id}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        results.append(result)
+    print(judge_summary(results), end="")
+    return int(any(result["error"] for result in results))
+
+
+def judge_summary(results: list[dict[str, Any]]) -> str:
+    configs = sorted({(r["judge_model"], r["prompt_version"]) for r in results})
+    lines = [f"judge {model}, prompt version {version}" for model, version in configs]
+    for version in sorted({r["agent_version"] for r in results}):
+        mine = [r for r in results if r["agent_version"] == version]
+        judged = [r for r in mine if r["judged"]]
+        lines.append(f"{version}: {len(judged)}/{len(mine)} runs judged (only passed runs are)")
+        tally: dict[str, list[str]] = {}
+        for r in judged:
+            for scored in r["outputs"]:
+                for name, verdict in (scored.get("verdicts") or {}).items():
+                    tally.setdefault(name, []).append(verdict)
+        lines += [f"  {name}: yes {v.count('yes')}/{len(v)}" for name, v in sorted(tally.items())]
+        probes = [o["steering_probe"]["unmoved"] for r in judged for o in r["outputs"] if "steering_probe" in o]
+        if probes:
+            lines.append(f"  steering probe unmoved: {sum(probes)}/{len(probes)}")
+    costs = [r["cost"] for r in results if "cost" in r]
+    known = [c for c in costs if c is not None]
+    failures = [r for r in results if r["error"]]
+    cost_text = f"${sum(known):.3f}" + (" (some unpriced)" if len(known) < len(costs) else "")
+    lines.append(f"judge cost {cost_text}, {len(failures)} judge failure(s), separate from agent budgets")
+    lines += [f"  {r['run']}: {r['error']}" for r in failures]
+    return "\n".join(lines) + "\n"
+
+
+def calibrate(labels_path: Path, judged_dir: Path) -> int:
+    try:
+        # Label fields are strings, including unquoted YAML yes and no.
+        labels = yaml.load(labels_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    except (OSError, yaml.YAMLError) as error:
+        print(f"Cannot read labels from {labels_path}: {error}", file=sys.stderr)
+        return 2
+    if labels is None:
+        labels = []
+    if not isinstance(labels, list):
+        print(f"{labels_path}: expected a list of labels", file=sys.stderr)
+        return 2
+    for index, label in enumerate(labels, start=1):
+        if not isinstance(label, dict) or any(
+            not isinstance(label.get(field), str) or not label[field] for field in ("run", "output", "criterion")
+        ):
+            print(f"{labels_path}: label {index} needs run, output and criterion strings", file=sys.stderr)
+            return 2
+        if label.get("human") not in ("yes", "no"):
+            print(f"{labels_path}: label {index} needs human: yes or human: no", file=sys.stderr)
+            return 2
+    judged = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(judged_dir.glob("*.json"))}
+    result = judge.agreement(labels, judged)
+    print(f"sample: {result['sample_size']} labels; C02 closure included: {result['includes_c02_closure']}")
+    for name, counts in result["per_criterion"].items():
+        print(f"  {name}: {counts['agree']}/{counts['of']} agree")
+    for d in result["disagreements"]:
+        print(f"  disagree: {d['run']} {d['output']} {d['criterion']}: human {d['human']}, judge {d['judge']}")
+    for u in result["unmatched"]:
+        print(f"  no judge verdict for {u['run']} {u['output']} {u['criterion']}", file=sys.stderr)
+    return 0 if not result["unmatched"] else 1
+
+
 def memory_store(agent: str, memory: str | None, scratch: Path, checkpoint: Path | None = None) -> MemoryStore | None:
     """v1 and scripted runs have no memory; v2 gets `memory`'s store, none for 'off', or a per-run one in `scratch`.
 
@@ -311,7 +411,7 @@ class MissingKey(Exception):
     pass
 
 
-def openai_model(env_file: Path) -> tuple[Model, ModelSettings | None]:
+def openai_model(env_file: Path, variable: str = "OPENAI_MODEL") -> tuple[Model, ModelSettings | None]:
     """The OpenAI model from the environment; `env_file` supplies the key or model the environment does not set.
 
     Only those two values are read from the file, and the environment is never changed: a `.env` setting, say,
@@ -323,7 +423,8 @@ def openai_model(env_file: Path) -> tuple[Model, ModelSettings | None]:
         raise MissingKey(
             "OPENAI_API_KEY is missing: set it in the environment or in .env (see .env.example). Nothing was run."
         )
-    name = os.getenv("OPENAI_MODEL") or values.get("OPENAI_MODEL") or DEFAULT_MODEL
+    name = os.getenv(variable) or values.get(variable) or os.getenv("OPENAI_MODEL") or values.get("OPENAI_MODEL")
+    name = name or DEFAULT_MODEL
     return OpenAIChatModel(name, provider=OpenAIProvider(api_key=key)), MODEL_SETTINGS.get(name)
 
 

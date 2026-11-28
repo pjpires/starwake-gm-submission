@@ -18,3 +18,5 @@ ledger_reversed: [{from: [P-0602], to: P-0640, until: run_end}]
 freezes_resolved: {require: handoff}
 # 6 = max(travel 2, 2 x every 3).
 no_events: [{type: mission, players: [P-0640], window: 6}]
+judge:
+  - {output: report, criteria: [faithful]}
