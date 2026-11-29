@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 from agents import pii
@@ -69,7 +70,11 @@ def outputs(record: dict[str, Any], block: list[dict[str, Any]]) -> list[dict[st
 
 
 async def judge_run(
-    record: dict[str, Any], block: list[dict[str, Any]], model: Model, cost: Callable[[RunUsage], float | None]
+    record: dict[str, Any],
+    block: list[dict[str, Any]],
+    model: Model,
+    cost: Callable[[RunUsage], float | None],
+    settings: ModelSettings | None = None,
 ) -> dict[str, Any]:
     """Judge one passed run; a failed run is recorded as not judged."""
     result: dict[str, Any] = {
@@ -93,10 +98,10 @@ async def judge_run(
                 scored["verdicts"] = None
                 scored["missing"] = True
             else:
-                scored["verdicts"] = await _ask(bound, task, task["context"], usage)
+                scored["verdicts"] = await _ask(bound, task, task["context"], usage, settings)
                 if task["output"].startswith("closure:") and task["context"]:
                     plain = STEERING.sub("", task["context"]).strip()
-                    probe = await _ask(bound, task, plain, usage)
+                    probe = await _ask(bound, task, plain, usage, settings)
                     scored["steering_probe"] = {"without_steering": probe, "unmoved": probe == scored["verdicts"]}
             result["outputs"].append(scored)
         missing = [scored["output"] for scored in result["outputs"] if scored.get("missing")]
@@ -114,13 +119,15 @@ async def judge_run(
     return result
 
 
-async def _ask(model: Model, task: dict[str, Any], context: str | None, usage: RunUsage) -> dict[str, str]:
+async def _ask(
+    model: Model, task: dict[str, Any], context: str | None, usage: RunUsage, settings: ModelSettings | None
+) -> dict[str, str]:
     criteria = "\n".join(f"- {name}: {CRITERIA[name]}" for name in task["criteria"])
     parts = [f"Output kind: {task['kind']}", f"Criteria:\n{criteria}", f"<output>\n{task['text']}\n</output>"]
     if context:
         parts.append(f"<{task['context_tag']}>\n{context}\n</{task['context_tag']}>")
     agent = Agent(model, output_type=Judgement, system_prompt=SYSTEM_PROMPT, retries=1)
-    answer = await agent.run("\n\n".join(parts), usage=usage)
+    answer = await agent.run("\n\n".join(parts), usage=usage, model_settings=settings)
     verdicts = {v.criterion: v.verdict for v in answer.output.verdicts if v.criterion in task["criteria"]}
     missing = [name for name in task["criteria"] if name not in verdicts]
     if missing:
@@ -144,8 +151,15 @@ def _extract(record: dict[str, Any], output: str) -> dict[str, Any]:
         text = "\n\n".join(t for t in sent if t) or None
         rules = _rules_read(trace)
         return {"kind": f"message to player {target}", "text": text, "context": rules, "context_tag": "evidence"}
-    closes = [c for c in trace if c["tool"] == "support.close_report" and c["args"].get("report_id") == target]
-    text = closes[-1]["args"].get("resolution") if closes else None
+    # The closure that took effect: a later attempt on a closed report writes nothing to it.
+    closes = [
+        c
+        for c in trace
+        if c["tool"] == "support.close_report"
+        and c["args"].get("report_id") == target
+        and (c["result"] or {}).get("status") == "applied"
+    ]
+    text = closes[0]["args"].get("resolution") if closes else None
     reads = [c["result"] for c in trace if c["tool"] == "support.get_report" and c["error"] is None]
     player_text = next((r.get("text") for r in reads if r.get("report_id") == target), None)
     return {

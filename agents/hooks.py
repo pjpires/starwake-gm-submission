@@ -108,16 +108,32 @@ def after_tool(world: World, name: str, result: Any) -> Any:
 
 
 def after_run(ctx: RunContext[Any], report: AgentReport) -> AgentReport:
-    """Player messages in the final report must carry no email or IP."""
+    """Player messages carry no email or IP, and a report called unfounded was closed."""
+    world = ctx.deps.tools.world
+    trigger = world.scenario.trigger.get("report_id")
+    if report.status == "closed_unfounded" and not (trigger and _closed(world, trigger)):
+        _audit(world, "after_run", trigger or "trigger", "blocked", {"status": report.status}, "not closed")
+        raise ModelRetry(
+            f"status closed_unfounded needs {trigger} closed: call close_report with the resolution, or report "
+            "another status."
+            if trigger
+            else "status closed_unfounded is for a case opened by a report; report another status."
+        )
     hits = [(m.player, hit) for m in report.player_messages if (hit := pii(m.text))]
     if hits:
-        world = ctx.deps.tools.world
         for player, hit in hits:
             _audit(world, "after_run", player, "blocked", {"match": hit}, f"Player message to {player} has {hit}")
         raise ModelRetry(
             "; ".join(f"player message to {player} contains personal data ({hit})" for player, hit in hits)
         )
     return report
+
+
+def _closed(world: World, report_id: str) -> bool:
+    """A close_report took effect on `report_id`."""
+    return any(
+        e.action == "close_report" and e.effect_applied and not e.dry_run and e.target == report_id for e in world.audit
+    )
 
 
 def pii(text: str) -> str | None:

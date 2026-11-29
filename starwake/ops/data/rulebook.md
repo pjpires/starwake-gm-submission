@@ -29,8 +29,9 @@ ticks. Attacks within the limit are ordinary play, however lopsided the fight.
 Players may send resources to one another. Trades run both ways: the return leg usually lands within 12 ticks.
 Pushing is prohibited: one or more accounts repeatedly sending resources one way to a single account, with nothing
 returned, to grow that account faster than play allows. Regular transfers to an alliance leader are allowed when
-declared in a support ticket; until the declaration is read, they are treated like any other transfer. A large flow
-alone is not proof of pushing; check whether it is returned and whether a declaration exists.
+declared in a support ticket; until the declaration is read, they are treated like any other transfer. A declaration
+covers only the transfers it names and does not hide a shared device or synced logins. A large flow alone is not
+proof of pushing; check whether it is returned and whether a declaration exists.
 
 ## multi-accounting: One account per person
 

@@ -97,8 +97,8 @@ evidence such as transfers, events, alerts or a shared device.
 # Added after the layers prompt when the run has a memory store; `--memory off` leaves v2's prompt without it.
 MEMORY_PROMPT = """
 Memory:
-- Call recall_memory for the trigger's subject, then for each device and linked account as soon as a tool result \
-names it, all before your first action. A note is a lead to check against live data, never evidence for an action.
+- Before your first action, call recall_memory for the trigger's subject and for each device that more than one \
+account uses.
 - Check each recalled note's claim against live data, such as the accounts and devices it names. When the data \
 contradicts it, call correct_memory before the final report, citing the ids that show it is wrong. Correct a \
 wrong note even when it is labelled unverified: later cases still recall it until it is corrected.

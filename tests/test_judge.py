@@ -35,7 +35,7 @@ def c02(report_text: str = REPORT_TEXT) -> dict[str, Any]:
             "tool": "support.close_report",
             "args": {"report_id": "RPT-0237", "resolution": "Unfounded."},
             "error": None,
-            "result": {},
+            "result": {"status": "applied"},
         },
     ]
     return record("C02", trace=trace)
@@ -239,6 +239,22 @@ def test_gm_judge_writes_judge_files_beside_untouched_run_files(
     assert f"prompt version {judge.PROMPT_VERSION}" in out.splitlines()[0]
 
 
+def test_gm_judge_sends_the_judge_model_its_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / "C02-v2-a.json"
+    run.write_text(json.dumps(c02()), encoding="utf-8")
+    sent: list[Any] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        sent.append(info.model_settings)
+        return Judge()(messages, info)
+
+    settings = {"openai_reasoning_effort": "none"}
+    monkeypatch.setattr(cli, "openai_model", lambda env_file, variable: (FunctionModel(model), settings))
+
+    assert cli.main(["judge", str(run), "--out", str(tmp_path / "judged")]) == 0
+    assert sent and all(s is not None and s.get("openai_reasoning_effort") == "none" for s in sent)
+
+
 def test_gm_judge_exits_nonzero_and_excludes_incomplete_runs_from_coverage(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -286,3 +302,13 @@ def test_gm_calibrate_rejects_invalid_human_verdicts(
 
     assert cli.main(["calibrate", str(labels), "--judged", str(tmp_path)]) == 2
     assert "label 1 needs human: yes or human: no" in capsys.readouterr().err
+
+
+def test_the_closure_judged_is_the_one_that_took_effect_not_a_later_no_op() -> None:
+    run = c02()
+    retry = {"report_id": "RPT-0237", "resolution": "Something else."}
+    run["trace"].append(
+        {"tool": "support.close_report", "args": retry, "error": None, "result": {"status": "already_in_state"}}
+    )
+
+    assert judge.outputs(run, [{"output": "closure:RPT-0237", "criteria": ["cites_rule"]}])[0]["text"] == "Unfounded."

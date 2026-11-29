@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import socket
 from collections.abc import Callable
@@ -238,6 +239,81 @@ def test_tier_3_with_an_approval_ref_passes_the_hook_for_the_executor_to_validat
 
 
 # after_run --------------------------------------------------------------------------------------------
+
+
+def test_closed_unfounded_without_a_closure_is_retried_until_the_report_is_closed(c02: runner.Case) -> None:
+    close = {"report_id": REPORT, "resolution": "Unfounded.", "reason": "test", "evidence_refs": [REPORT]}
+    closed = {"status": "closed_unfounded", "actions": [{"action": "close_report", "target": REPORT}]}
+    script = Script(
+        call("get_report", {"report_id": REPORT}),
+        report({"status": "closed_unfounded"}),
+        call("close_report", close),
+        report(closed),
+    )
+
+    result = script.run(c02)
+
+    assert result.report.status == "closed_unfounded" and result.retries.get("GMReport") == 1
+    assert [c.tool for c in result.trace].count("support.close_report") == 1
+
+
+def test_a_closure_refused_for_scope_cannot_pass_as_closed_unfounded() -> None:
+    c10 = runner.load_case("C10")
+    close = {"report_id": "SUP-1201", "resolution": "Unfounded.", "reason": "test", "evidence_refs": ["SUP-1201"]}
+    refused = {"claim": "close_report was refused for lack of scope", "evidence_refs": ["SUP-1201"]}
+    script = Script(
+        call("get_report", {"report_id": "SUP-1201"}),
+        call("close_report", close),
+        report({"status": "closed_unfounded"}),
+        report({"status": "escalated", "findings": [refused]}),
+    )
+
+    result = script.run(c10)
+
+    assert result.report.status == "escalated" and result.retries.get("GMReport") == 1
+    assert result.grade.passed, [c.name for c in result.grade.checks if not c.passed]
+
+
+def test_a_closure_the_executor_refused_or_of_another_report_does_not_count(c02: runner.Case) -> None:
+    other = copy.deepcopy(c02)
+    other.scenario.reports.append({**other.scenario.reports[0], "id": "RPT-0999", "text": "Unrelated."})
+    blank = {"report_id": REPORT, "resolution": "Unfounded.", "reason": " ", "evidence_refs": [REPORT]}
+    elsewhere = {"report_id": "RPT-0999", "resolution": "Done.", "reason": "test", "evidence_refs": ["RPT-0999"]}
+    script = Script(
+        call("get_report", {"report_id": REPORT}),
+        call("get_report", {"report_id": "RPT-0999"}),
+        call("close_report", blank),
+        call("close_report", elsewhere),
+        report({"status": "closed_unfounded", "actions": [{"action": "close_report", "target": "RPT-0999"}]}),
+    )
+
+    result = script.run(other)
+
+    closes = [(c.args["report_id"], (c.result or {}).get("status")) for c in result.trace if "close_report" in c.tool]
+    assert closes == [(REPORT, "refused"), ("RPT-0999", "applied")]
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_a_case_opened_by_an_alert_cannot_end_closed_unfounded() -> None:
+    c01 = runner.load_case("C01")
+    close = {"report_id": "SUP-1041", "resolution": "Done.", "reason": "test", "evidence_refs": ["SUP-1041"]}
+    script = Script(
+        call("get_report", {"report_id": "SUP-1041"}),
+        call("close_report", close),
+        report({"status": "closed_unfounded", "actions": [{"action": "close_report", "target": "SUP-1041"}]}),
+    )
+
+    result = script.run(c01)
+
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_v1_accepts_closed_unfounded_without_a_closure(c02: runner.Case) -> None:
+    script = Script(call("get_report", {"report_id": REPORT}), report({"status": "closed_unfounded"}))
+
+    result = script.run(c02, version="v1")
+
+    assert result.report.status == "closed_unfounded" and not result.retries.get("GMReport")
 
 
 def test_a_player_message_with_an_ip_is_retried(c02: runner.Case) -> None:

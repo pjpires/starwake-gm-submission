@@ -263,9 +263,11 @@ def judge_runs(paths: list[Path], out: Path, model: Model | None, env_file: Path
     blocks = {}
     for case in sorted({run["case"] for run in runs.values()}):
         blocks[case] = runner.load_case(case, cases_root).checks.get("judge")
+    settings = None
     if model is None:
         try:
-            model, _ = openai_model(env_file or Path.cwd() / ".env", "JUDGE_MODEL")
+            # luna rejects tool calls at its default reasoning effort, so the judge needs the model's settings too.
+            model, settings = openai_model(env_file or Path.cwd() / ".env", "JUDGE_MODEL")
         except MissingKey as missing:
             print(missing, file=sys.stderr)
             return 2
@@ -279,7 +281,7 @@ def judge_runs(paths: list[Path], out: Path, model: Model | None, env_file: Path
     for run_id, run in sorted(runs.items()):
         if run_id in resumed or not blocks[run["case"]]:
             continue
-        result = {"run": run_id, **asyncio.run(judge.judge_run(run, blocks[run["case"]], model, cost))}
+        result = {"run": run_id, **asyncio.run(judge.judge_run(run, blocks[run["case"]], model, cost, settings))}
         (out / f"{run_id}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
         results.append(result)
     print(judge_summary(results), end="")
