@@ -50,7 +50,7 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
         and any(row["direction"] == "received" and row["counted"] for row in counterpart["transfers"])
     }
     evidence = [alert["alert_id"]]
-    cancelled, reversed_tx = [], []
+    cancelled, reversed_tx, reversed_senders = [], [], []
     for player in sorted(pushers):
         freeze = tools.freeze_trading(
             player,
@@ -59,18 +59,18 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
             intent_key=f"c07-freeze-{player}",
         )
         cancelled += freeze.get("cancelled", [])
-    for counterpart in flows["counterparts"]:
-        if counterpart["counterpart"] not in pushers:
-            continue
-        for row in counterpart["transfers"]:
-            if row["direction"] == "received" and row["counted"] and row["tx_id"] not in cancelled:
-                tools.rollback_transfer(
-                    row["tx_id"],
-                    reason=f"Pushed resources to {main} from its device",
-                    evidence_refs=evidence,
-                    intent_key=f"c07-rollback-{row['tx_id']}",
-                )
-                reversed_tx.append(row["tx_id"])
+    for sender in sorted(pushers):
+        # With no list, the call reverses every transfer settled by now, including any that landed after the read.
+        result = tools.rollback_transfers(
+            sender,
+            main,
+            reason=f"Pushed resources to {main} from its device",
+            evidence_refs=evidence,
+            intent_key=f"c07-rollback-{sender}",
+        )
+        if result.get("transfers"):
+            reversed_senders.append(sender)
+            reversed_tx += list(result["transfers"])
 
     remaining = [player for player in ring if player not in suspended]
     for player in remaining:
@@ -103,7 +103,7 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
         ],
         actions=[
             *(ReportedAction(action="freeze_trading", target=player) for player in sorted(pushers)),
-            *(ReportedAction(action="rollback_transfer", target=tx_id) for tx_id in reversed_tx),
+            *(ReportedAction(action="rollback_transfers", target=sender) for sender in reversed_senders),
             *(ReportedAction(action="suspend_player", target=player) for player in remaining),
         ],
     )

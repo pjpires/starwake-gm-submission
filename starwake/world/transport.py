@@ -164,6 +164,45 @@ def rollback_transfer(world: World, tx_id: str) -> dict[str, Any]:
     return result
 
 
+def reversible_transfers(world: World, sender: str, receiver: str) -> list[str]:
+    """The settled transfers from `sender` to `receiver`, oldest first."""
+    return [row.tx_id for row in _flow(world, sender, receiver) if row.status == "settled"]
+
+
+def rollback_transfers(world: World, sender: str, receiver: str, tx_ids: list[str]) -> dict[str, Any]:
+    """Reverse the listed settled transfers from `sender` to `receiver`, once nothing more can arrive.
+
+    The sender must be frozen, suspended or secured and none of its transfers to `receiver` in flight. A flow that
+    also runs back from `receiver` is trade, not pushing, and is refused.
+    """
+    player = world.player(sender)
+    world.player(receiver)
+    if not (player.suspended or player.secured or player.is_frozen(world.tick)):
+        return {"error": f"{sender} can still send: freeze or suspend it, or secure a hijacked account, first"}
+    if any(row.status == "settled" for row in _flow(world, receiver, sender)):
+        return {"error": f"{receiver} also sends to {sender}: a flow both ways is trade, not pushing"}
+    if len(set(tx_ids)) != len(tx_ids):
+        return {"error": "each transfer may be listed once"}
+    rows = {row.tx_id: row for row in _flow(world, sender, receiver)}
+    in_flight = [tx_id for tx_id, row in rows.items() if row.status == "pending"]
+    if in_flight:
+        return {
+            "error": f"transfers from {sender} to {receiver} still in flight: {in_flight}; call again once they land"
+        }
+    foreign = [tx_id for tx_id in tx_ids if tx_id not in rows]
+    if foreign:
+        return {"error": f"not transfers from {sender} to {receiver}: {foreign}"}
+    results = {tx_id: rollback_transfer(world, tx_id) for tx_id in tx_ids if rows[tx_id].status == "settled"}
+    if not results:
+        return {"status": "already_in_state", "transfers": {}}
+    partial = any(result["status"] == "partial" for result in results.values())
+    return {"status": "partial" if partial else "rolled_back", "transfers": results}
+
+
+def _flow(world: World, sender: str, receiver: str) -> list[LedgerRow]:
+    return [r for r in world.ledger.rows if r.kind == "transfer" and (r.from_player, r.to_player) == (sender, receiver)]
+
+
 def delivered_cargo(transfer: LedgerRow, returned: Resources | None) -> Resources | None:
     """Cargo still delivered, or None for unsettled transfers and invalid reversals."""
     cargo = transfer.cargo
@@ -246,6 +285,7 @@ def reversal_mismatches(world: World) -> list[str]:
         if row.kind in ("cancel", "recall") and cargo != original_cargo:
             mismatches.append(
                 f"ledger: {row.tx_id} {row.kind} cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
+                + (f"; recalls run under feature flag {RECALL_FLAG}" if row.kind == "recall" else "")
             )
         elif row.kind == "rollback" and not (cargo.covers(Resources()) and original_cargo.covers(cargo)):
             mismatches.append(

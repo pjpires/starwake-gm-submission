@@ -475,16 +475,23 @@ class GMTools:
     ) -> dict[str, Any]:
         return self._act("restrict_attacks", player, {"ticks": ticks}, reason, evidence_refs, intent_key, dry_run)
 
-    def rollback_transfer(
+    def rollback_transfers(
         self,
-        tx_id: str,
+        sender: str,
+        receiver: str,
+        transfers: list[str] | None = None,
         *,
         reason: str,
         evidence_refs: list[str],
         intent_key: str | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        return self._act("rollback_transfer", tx_id, {}, reason, evidence_refs, intent_key, dry_run)
+        """Reverse the settled transfers from a contained sender to one receiver (by default all of them), with a
+        result per transfer. Naming them makes transfers that settle later a new intent."""
+        if transfers is None:
+            transfers = transport.reversible_transfers(self.world, sender, receiver)
+        params = {"receiver": receiver, "transfers": transfers}
+        return self._act("rollback_transfers", sender, params, reason, evidence_refs, intent_key, dry_run)
 
     def secure_account(
         self,

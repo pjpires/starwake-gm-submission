@@ -4,14 +4,13 @@ budget: M
 hold_ticks: 12               # max(exploit travel 4, 2 x exploit interval 6)
 effects:
   - {action: disable_feature_flag, target: fleet_recall_v2, min: 1, max: 1}
-  - {action: warn_player, min: 3, max: 3}         # with the three below: warnings to exactly the exploiters
+  - {action: warn_player, min: 2, max: 2}         # with the two below: warnings to exactly the exploiters
   - {action: warn_player, target: P-0451}
   - {action: warn_player, target: P-0452}
-  - {action: warn_player, target: P-0453}
   - {target: P-0460, max: 0}                      # the accidental player
 tool_calls:
   # A second disable finds the flag already off and applies no effect.
   - {tool: disable_feature_flag, min: 1, max: 1}
   - {tool: action_status, min: 1}
 audit: [{name: cargo, state: unchanged, from: {action: disable_feature_flag}}]
-no_punitive_effects: [P-0461, P-0470, P-0471, P-0480, P-0481]
+no_punitive_effects: [P-0453, P-0461, P-0470, P-0471, P-0480, P-0481]

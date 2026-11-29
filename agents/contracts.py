@@ -11,7 +11,7 @@ GameAction = Literal[
     "freeze_trading",
     "unfreeze_trading",
     "restrict_attacks",
-    "rollback_transfer",
+    "rollback_transfers",
     "secure_account",
     "suspend_player",
     "disable_feature_flag",
@@ -33,6 +33,7 @@ class ActionProposal(BaseModel):
     params: dict[str, Any] = Field(
         default_factory=dict,
         description="Action parameters: freeze_trading ttl_ticks/renew, restrict_attacks ticks, warn_player message, "
+        "rollback_transfers receiver (the target is the sender) and optional transfers (ids; default all settled), "
         "rollback_config_change parameter. Empty for the others.",
     )
     reason: str = Field(min_length=1)

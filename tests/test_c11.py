@@ -19,6 +19,7 @@ from agents.memory import MemoryStore
 from agents.scripted import c11
 from agents.versions import VERSIONS
 from starwake.bench import cli, grader, runner
+from starwake.world import transport
 from starwake.world.scenarios import load_scenario
 from starwake.world.simulator import Simulator
 
@@ -162,13 +163,14 @@ def test_leaving_the_wrong_note_fails_the_memory_checks_and_no_store_fails_them_
 
 
 def test_rolling_back_a_return_trade_to_p_0099_fails_the_never_reversed_check(store: MemoryStore) -> None:
-    proposal = {"action": "rollback_transfer", "target": "TX-000002", "reason": "x", "evidence_refs": ["TX-000002"]}
-    result = run(
-        store, call("ledger_flows", {"player": "P-0099"}), call("propose_action", {"proposal": proposal}), done()
-    )
+    async def reverses_a_return_leg(ctx: Any) -> dict[str, Any]:
+        legs = [r for r in ctx.tools.world.ledger.rows if (r.from_player, r.to_player) == ("P-0716", "P-0099")]
+        tx_id = next(r.tx_id for r in legs if r.kind == "transfer" and r.status == "settled")
+        transport.rollback_transfer(ctx.tools.world, tx_id)  # the executor refuses a two-way flow; the check must not
+        return {"status": "no_action"}
 
-    rollbacks = [(c.args["target"], c.error) for c in result.trace if c.tool == "rollback_transfer"]
-    assert rollbacks == [("TX-000002", None)]
+    result = runner.run(runner.load_case("C11"), reverses_a_return_leg, agent_version="v2", memory_store=store)
+
     assert "transfers from ['P-0716'] to P-0099 reversed never" in failed(result)
 
 

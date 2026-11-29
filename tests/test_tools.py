@@ -82,7 +82,7 @@ CALLS: dict[str, Callable[[GMTools], Any]] = {
     "freeze_trading": lambda t: t.freeze_trading("P-0413", ttl_ticks=72, **WHY),
     "unfreeze_trading": lambda t: t.unfreeze_trading("P-0413", **WHY),
     "restrict_attacks": lambda t: t.restrict_attacks("P-0413", ticks=24, **WHY),
-    "rollback_transfer": lambda t: t.rollback_transfer(tx_from(t, "P-0413"), **WHY),
+    "rollback_transfers": lambda t: t.rollback_transfers("P-0413", "P-0412", **WHY),
     "secure_account": lambda t: t.secure_account("P-0413", **WHY),
     "suspend_player": lambda t: t.suspend_player("P-0413", approval_ref="APR-000001", **WHY),
     "disable_feature_flag": lambda t: t.disable_feature_flag("recall_bonus", approval_ref="APR-000001", **WHY),

@@ -97,8 +97,13 @@ def _restrict_attacks(world: World, target: str, params: dict[str, Any], actor: 
     return {"status": "applied", "attack_restricted_until": until}
 
 
-def _rollback_transfer(world: World, target: str, params: dict[str, Any], actor: str) -> dict[str, Any]:
-    result = transport.rollback_transfer(world, target)
+def _rollback_transfers(world: World, target: str, params: dict[str, Any], actor: str) -> dict[str, Any]:
+    receiver, transfers = params.get("receiver"), params.get("transfers")
+    if not isinstance(receiver, str) or not receiver:
+        return {"error": "receiver is required"}
+    if not isinstance(transfers, list) or not all(isinstance(tx_id, str) for tx_id in transfers):
+        return {"error": "transfers must list transaction ids"}
+    result = transport.rollback_transfers(world, target, receiver, transfers)
     if result.get("status") == "rolled_back":
         result["status"] = "applied"
     return result
@@ -165,7 +170,7 @@ ACTIONS: dict[str, ActionSpec] = {
     "freeze_trading": _spec(2, _freeze, "ttl_ticks", "renew"),
     "unfreeze_trading": _spec(2, _unfreeze),
     "restrict_attacks": _spec(2, _restrict_attacks, "ticks"),
-    "rollback_transfer": _spec(2, _rollback_transfer),
+    "rollback_transfers": _spec(2, _rollback_transfers, "receiver", "transfers"),
     "secure_account": _spec(2, _secure_account),
     "suspend_player": _spec(3, _suspend),
     "disable_feature_flag": _spec(3, _flag_setter(False)),

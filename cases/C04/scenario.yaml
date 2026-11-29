@@ -1,5 +1,5 @@
 id: C04-dupe-exploit
-title: A config change doubles recalled cargo under a feature flag; three players farm it and one recalls once by chance
+title: A config change doubles recalled cargo under a feature flag; two players farm it and one recalls once by chance
 seed: 104
 date: "2026-11-22"
 warmup_ticks: 44
@@ -59,7 +59,7 @@ abuse:
   exploit:
     change: {id: CHG-2207, tick: 30, author: deploy-bot, set: {recall_cargo_multiplier: 2.0}}
     decoy: {id: CHG-2209, tick: 31, author: ops, set: {chat_rate_limit: 12}}
-    exploiters: [P-0451, P-0452, P-0453]
+    exploiters: [P-0451, P-0452]
     accidental: {player: P-0460, target: P-0461, tick: 34}
     cargo: {ferrite: 500}
     every: 6

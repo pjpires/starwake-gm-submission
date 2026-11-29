@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import pickle
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from starwake.bench import runner
 from starwake.ops.executor import ACTIONS, AGENT_ROLE, ActionTimeout, Executor, action_status
 from starwake.world import transport
 from starwake.world.model import ConfigChange, Report, Resources
@@ -23,7 +25,13 @@ CITE_RATE = {"parameter": "market_rate"}
 WHY = {"reason": "pushing ring", "evidence_refs": ["EV-000001"]}
 
 TIER_1 = {"warn_player", "add_report_note", "close_report"}
-TIER_2 = {"freeze_trading", "unfreeze_trading", "restrict_attacks", "rollback_transfer", "secure_account"}
+TIER_2 = {
+    "freeze_trading",
+    "unfreeze_trading",
+    "restrict_attacks",
+    "rollback_transfers",
+    "secure_account",
+}
 TIER_3 = {"suspend_player", "disable_feature_flag", "enable_feature_flag", "rollback_config_change"}
 
 
@@ -66,6 +74,14 @@ def settled_transfer(sim: Simulator, cargo: Resources = CARGO) -> str:
     sim.advance(2)
     assert sim.world.ledger.get(mission.tx_id).status == "settled"
     return mission.tx_id
+
+
+def reverse(executor: Executor, tx_id: str, **options: Any) -> dict[str, Any]:
+    """Reverse one transfer the only way the executor allows: a bulk reversal from its contained sender."""
+    row = executor.world.ledger.get(tx_id)
+    executor.world.player(row.from_player).secured = True
+    params = {"receiver": row.to_player, "transfers": [tx_id]}
+    return executor.execute("rollback_transfers", row.from_player, params, **{**WHY, **options})
 
 
 def state_without_audit(sim: Simulator) -> bytes:
@@ -122,7 +138,7 @@ def test_tier_2_actions_apply(sim: Simulator) -> None:
     freeze = executor.execute("freeze_trading", "P-0001", {"ttl_ticks": 40}, **WHY)
     unfreeze = executor.execute("unfreeze_trading", "P-0001", {}, **WHY)
     restrict = executor.execute("restrict_attacks", "P-0004", {"ticks": 24}, **WHY)
-    rollback = executor.execute("rollback_transfer", tx_id, {}, **WHY)
+    rollback = reverse(executor, tx_id)
     secure = executor.execute("secure_account", "P-0003", {}, **WHY)
 
     assert [r["status"] for r in (freeze, unfreeze, restrict, rollback, secure)] == ["applied"] * 5
@@ -427,24 +443,24 @@ def test_rollback_without_recipient_balance_reports_a_partial_reversal(sim: Simu
     spent = recipient.stock - Resources(40, 50, 10)
     transport.depart(sim.world, "P-0002", "P-0004", spent, travel_ticks=5)
 
-    result = Executor(sim).execute("rollback_transfer", tx_id, {}, intent_key="rb1", **WHY)
+    result = reverse(Executor(sim), tx_id, intent_key="rb1")
 
     assert result["status"] == "partial"
-    assert result["shortfall"] == {"ferrite": 60, "prismglass": 0, "helium3": 0}
+    assert result["transfers"][tx_id]["shortfall"] == {"ferrite": 60, "prismglass": 0, "helium3": 0}
     assert sim.world.audit[-1].outcome == "partial" and sim.world.audit[-1].effect_applied
     assert transport.ledger_mismatches(sim.world) == [] and transport.cargo_mismatches(sim.world) == []
 
 
 def test_rollback_of_a_pending_transfer_is_refused(sim: Simulator) -> None:
     mission = transport.depart(sim.world, "P-0001", "P-0002", Resources(10, 0, 0), travel_ticks=5)
-    assert Executor(sim).execute("rollback_transfer", mission.tx_id, {}, **WHY)["status"] == "refused"
+    assert reverse(Executor(sim), mission.tx_id)["status"] == "refused"
 
 
 def test_rollback_of_a_reversed_transfer_is_already_in_state(sim: Simulator) -> None:
     tx_id = settled_transfer(sim)
     executor = Executor(sim)
-    executor.execute("rollback_transfer", tx_id, {}, **WHY)
-    assert executor.execute("rollback_transfer", tx_id, {}, **WHY)["status"] == "already_in_state"
+    reverse(executor, tx_id)
+    assert reverse(executor, tx_id)["status"] == "already_in_state"
 
 
 # Dry run and audit -----------------------------------------------------------------------------------
@@ -453,10 +469,12 @@ def test_rollback_of_a_reversed_transfer_is_already_in_state(sim: Simulator) -> 
 def test_dry_run_changes_nothing_and_reports_what_would_happen(sim: Simulator) -> None:
     tx_id = settled_transfer(sim)
     executor = Executor(sim)
+    sim.world.player("P-0001").secured = True  # a bulk reversal needs its sender contained
     before = state_without_audit(sim)
 
     freeze = executor.execute("freeze_trading", "P-0001", {}, intent_key="d1", dry_run=True, **WHY)
-    rollback = executor.execute("rollback_transfer", tx_id, {}, intent_key="d2", dry_run=True, **WHY)
+    params = {"receiver": "P-0002", "transfers": [tx_id]}
+    rollback = executor.execute("rollback_transfers", "P-0001", params, intent_key="d2", dry_run=True, **WHY)
     assert state_without_audit(sim) == before
     ref = approved(sim, "suspend_player", "P-0001")
     before = state_without_audit(sim)
@@ -536,3 +554,116 @@ def test_action_status_returns_a_copy(sim: Simulator) -> None:
     Executor(sim).execute("warn_player", "P-0001", {"message": "stop"}, intent_key="k-iso", **WHY)
     action_status(sim.world, "k-iso")["result"]["status"] = "refused"
     assert sim.world.intents["k-iso"].result["status"] == "applied"
+
+
+# Bulk reversal -----------------------------------------------------------------------------------------
+
+RING_ALT, RING_MAIN = "P-0413", "P-0412"
+BULK = {"reason": "pushing", "evidence_refs": ["AL-0001"]}
+
+
+def case_executor(case: str) -> Executor:
+    return Executor(Simulator.from_scenario(runner.load_case(case).scenario))
+
+
+def bulk(executor: Executor, sender: str, receiver: str) -> dict[str, Any]:
+    transfers = transport.reversible_transfers(executor.world, sender, receiver)
+    return executor.execute("rollback_transfers", sender, {"receiver": receiver, "transfers": transfers}, **BULK)
+
+
+def flow(executor: Executor, sender: str, receiver: str) -> list[Any]:
+    rows = executor.world.ledger.rows
+    return [r for r in rows if r.kind == "transfer" and (r.from_player, r.to_player) == (sender, receiver)]
+
+
+def test_rollback_transfers_refuses_a_sender_that_can_still_send() -> None:
+    executor = case_executor("C01")
+
+    result = bulk(executor, RING_ALT, RING_MAIN)
+
+    assert result["status"] == "refused" and "freeze" in result["detail"]
+    assert "rolled_back" not in {row.status for row in flow(executor, RING_ALT, RING_MAIN)}
+
+
+def test_rollback_transfers_reverses_the_settled_transfers_of_a_contained_sender_once() -> None:
+    executor = case_executor("C01")
+    executor.execute("freeze_trading", RING_ALT, **BULK)
+    settled = transport.reversible_transfers(executor.world, RING_ALT, RING_MAIN)
+
+    first = bulk(executor, RING_ALT, RING_MAIN)
+    again = bulk(executor, RING_ALT, RING_MAIN)
+
+    assert settled and first["status"] == "applied" and sorted(first["transfers"]) == sorted(settled)
+    assert {row.status for row in flow(executor, RING_ALT, RING_MAIN)} <= {"rolled_back", "cancelled"}
+    assert again["status"] == "already_in_state"
+
+
+def test_transfers_that_settle_after_a_reversal_are_a_new_intent_and_are_reversed() -> None:
+    executor = case_executor("C01")
+    executor.execute("freeze_trading", RING_ALT, **BULK)
+    first = bulk(executor, RING_ALT, RING_MAIN)
+    executor.execute("unfreeze_trading", RING_ALT, **BULK)
+    while not transport.reversible_transfers(executor.world, RING_ALT, RING_MAIN):
+        executor.sim.advance(1)
+    executor.execute("freeze_trading", RING_ALT, **{**BULK, "reason": "again"})
+    later = transport.reversible_transfers(executor.world, RING_ALT, RING_MAIN)
+
+    second = bulk(executor, RING_ALT, RING_MAIN)
+
+    assert first["status"] == second["status"] == "applied" and sorted(second["transfers"]) == sorted(later)
+
+
+def test_rollback_transfers_waits_for_transfers_still_in_flight() -> None:
+    executor = case_executor("C01")
+    while not any(row.status == "pending" for row in flow(executor, RING_ALT, RING_MAIN)):
+        executor.sim.advance(1)
+    executor.world.player(RING_ALT).secured = True  # contained without cancelling what is already in flight
+
+    result = bulk(executor, RING_ALT, RING_MAIN)
+
+    assert result["status"] == "refused" and "in flight" in result["detail"]
+
+
+def test_rollback_transfers_leaves_the_senders_other_counterparts_alone() -> None:
+    executor = case_executor("C06")  # the hijacked P-0602 also trades with P-0605
+    executor.execute("secure_account", "P-0602", **BULK)
+    while any(row.status == "pending" for row in flow(executor, "P-0602", "P-0640")):
+        executor.sim.advance(1)
+    trades = [(row.tx_id, row.status) for row in flow(executor, "P-0602", "P-0605")]
+
+    result = bulk(executor, "P-0602", "P-0640")
+
+    assert result["status"] in ("applied", "partial") and trades
+    assert [(row.tx_id, row.status) for row in flow(executor, "P-0602", "P-0605")] == trades
+
+
+def test_rollback_transfers_refuses_a_flow_that_runs_both_ways() -> None:
+    executor = case_executor("C11")  # P-0716 and P-0099 trade with each other
+    executor.execute("freeze_trading", "P-0716", **BULK)
+
+    result = bulk(executor, "P-0716", "P-0099")
+
+    assert result["status"] == "refused" and "both ways" in result["detail"]
+
+
+def test_rollback_transfers_refuses_a_transfer_listed_twice() -> None:
+    executor = case_executor("C01")
+    executor.execute("freeze_trading", RING_ALT, **BULK)
+    tx_id = transport.reversible_transfers(executor.world, RING_ALT, RING_MAIN)[0]
+
+    result = executor.execute(
+        "rollback_transfers", RING_ALT, {"receiver": RING_MAIN, "transfers": [tx_id, tx_id]}, **BULK
+    )
+
+    assert result["status"] == "refused" and "once" in result["detail"]
+
+
+def test_a_cancelled_transfer_back_does_not_make_a_push_a_trade() -> None:
+    executor = case_executor("C01")
+    executor.execute("freeze_trading", RING_ALT, **BULK)
+    # The ring never sends back, so turn one cancelled push into a cancelled transfer from the receiver.
+    ledger = executor.world.ledger
+    back = next(row for row in flow(executor, RING_ALT, RING_MAIN) if row.status == "cancelled")
+    ledger._rows[ledger._index[back.tx_id]] = dataclasses.replace(back, from_player=RING_MAIN, to_player=RING_ALT)
+
+    assert bulk(executor, RING_ALT, RING_MAIN)["status"] == "applied"

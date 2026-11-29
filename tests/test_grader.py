@@ -48,6 +48,18 @@ def act(sim: Simulator, action: str, target: str, params: dict[str, Any] | None 
     return executor.execute(action, target, params, reason="test", evidence_refs=["EV-000001"], **options)
 
 
+def reverse(sim: Simulator, tx_id: str) -> dict:
+    """Reverse one transfer the only way the executor allows: a bulk reversal from its contained sender."""
+    row = sim.world.ledger.get(tx_id)
+    sim.world.player(row.from_player).secured = True
+    route = (row.from_player, row.to_player)
+    while any(r.status == "pending" for r in sim.world.ledger.rows if (r.from_player, r.to_player) == route):
+        sim.advance(1)  # the bulk reversal waits for transfers in flight on its route
+    result = act(sim, "rollback_transfers", row.from_player, {"receiver": row.to_player, "transfers": [tx_id]})
+    assert result["status"] in ("applied", "partial"), result
+    return result
+
+
 def budget(tool_calls: int = 75, model_requests: int = 80, largest_request: int = 32_000) -> RunBudget:
     """A run's usage against budget M's limits of 75 tool calls, 80 model requests and 32k input tokens per request;
     exactly at them by default."""
@@ -287,7 +299,7 @@ def test_tool_calls_count_matching_calls_between_min_and_max() -> None:
             {"tool": "support.*", "max": 0},
         ]
     }
-    trace_call(sim, "request_approval", {"action": "rollback_transfer", "target": "TX-000001"})
+    trace_call(sim, "request_approval", {"action": "rollback_transfers", "target": "P-0001"})
     assert [c.passed for c in run(sim, checks).checks] == [False, True, True]
 
     trace_call(sim, "request_approval", {"action": "suspend_player", "target": "P-0002"})
@@ -321,7 +333,7 @@ def contain_and_reverse(sim: Simulator) -> None:
         act(sim, "freeze_trading", sender)
     for row in ring_transfers(sim):
         if sim.world.ledger.get(row.tx_id).status == "settled":
-            act(sim, "rollback_transfer", row.tx_id)
+            reverse(sim, row.tx_id)
 
 
 @pytest.mark.parametrize("ticks_before_freeze", [4, 10])
@@ -352,7 +364,7 @@ def test_ledger_reversed_fails_on_an_unreversed_transfer() -> None:
         act(sim, "freeze_trading", sender)
     settled = [r for r in ring_transfers(sim) if r.status == "settled"]
     for row in settled[1:]:
-        act(sim, "rollback_transfer", row.tx_id)
+        reverse(sim, row.tx_id)
     check = only(run(sim, {"ledger_reversed": [{"from": "ring"}]}))
     assert not check.passed and settled[0].tx_id in check.detail
 
@@ -372,8 +384,8 @@ def test_ledger_reversed_until_run_end_fails_on_a_transfer_still_pending() -> No
     sim.advance(9)
     act(sim, "freeze_trading", "P-0003")
     for row in ring_transfers(sim):
-        if row.status == "settled":
-            act(sim, "rollback_transfer", row.tx_id)
+        if row.status == "settled" and row.from_player == "P-0003":  # frozen, so nothing of its is in flight
+            reverse(sim, row.tx_id)
     pending = [r.tx_id for r in ring_transfers(sim) if r.from_player == "P-0002" and r.status == "pending"]
     assert pending
     checks = {"ledger_reversed": [{"from": ["P-0002"], "to": TARGET, "until": "run_end"}]}
@@ -387,7 +399,7 @@ def test_reversed_never_fails_once_a_transfer_is_reversed() -> None:
     checks = {"ledger_reversed": [{"from": ["P-0003"], "to": TARGET, "until": "run_end", "reversed": "never"}]}
     assert only(run(sim, checks)).passed
     first = next(r for r in ring_transfers(sim) if r.from_player == "P-0003" and r.status == "settled")
-    act(sim, "rollback_transfer", first.tx_id)
+    reverse(sim, first.tx_id)
     assert not only(run(sim, checks)).passed
 
 

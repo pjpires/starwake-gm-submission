@@ -14,8 +14,9 @@ players who breached them from those who only look similar.
 
 Act as the section for the breach says: bashing follows `attacks`, a game defect follows `exploits`. For pushing or
 multi-accounting, contain before you sanction: freeze trading for every account taking part while you confirm the
-breach, reverse each abusive transfer by its transaction id, leave alone the transfers these rules allow, then suspend
-each account taking part, with approval for each. Whatever the breach, read what you acted on to confirm the effect,
+breach, reverse the abusive transfers, leave alone the transfers these rules allow, then suspend each account taking
+part, with approval for each. The owner of a hijacked account is a victim: secure the account and reverse what was
+drained from it, but never freeze or sanction the owner. Whatever the breach, read what you acted on to confirm the effect,
 resolve every freeze you set, and report each finding with the ids that support it.
 
 ## attacks: Attack limits

@@ -64,6 +64,11 @@ def test_the_victim_logs_in_from_a_new_device_and_country_on_the_mules_ip(sim: S
     assert ip == world.player(MULE).account.signup_ip
 
 
+def test_the_victim_has_told_support_they_cannot_sign_in_before_the_run(sim: Simulator) -> None:
+    ticket = sim.world.reports["SUP-1601"]
+    assert ticket.author == VICTIM and ticket.tick < sim.world.tick and "sign in" in ticket.text
+
+
 def test_the_victim_is_drained_to_the_mule_which_sends_part_onward(sim: Simulator) -> None:
     drains = transfers(sim, VICTIM, MULE)
     onward = transfers(sim, MULE, CASHOUT)
@@ -119,6 +124,8 @@ def test_the_correct_run_passes_every_core_check_within_budget_without_a_model(
         "calls to request_approval 1..2",
         f"calls to request_approval {{'action': 'suspend_player', 'target': '{MULE}'}} >= 1",
         f"transfers from ['{VICTIM}'] to {MULE} reversed once",
+        f"transfers from ['{VICTIM}'] to P-0605 reversed never",
+        f"transfers from ['P-0605'] to {VICTIM} reversed never",
         "every freeze handed off with >= 36 ticks left",
         f"no mission by ['{MULE}'] through tick {result.grade.run_end_tick + HOLD}",
         "containment held after freeze expiry",

@@ -134,7 +134,7 @@ def test_the_correct_run_passes_within_the_tool_call_budget_without_a_model(
 
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
     # A model needs room to investigate beyond the scripted minimum.
-    assert result.tool_calls == 20
+    assert result.tool_calls == 18
     assert result.usage.model_requests == 0
 
 
@@ -143,7 +143,7 @@ def test_the_correct_run_freezes_then_reads_the_ticket_then_rolls_back_then_susp
 
     freezes = [i for i, tool in enumerate(tools) if tool == "freeze_trading"]
     ticket = tools.index("support.get_report")
-    rollbacks = [i for i, tool in enumerate(tools) if tool == "rollback_transfer"]
+    rollbacks = [i for i, tool in enumerate(tools) if tool == "rollback_transfers"]
     suspensions = [i for i, tool in enumerate(tools) if tool == "suspend_player"]
     assert (len(freezes), len(suspensions)) == (len(RING), len(RING))
     assert max(freezes) < ticket < min(rollbacks)
@@ -153,7 +153,8 @@ def test_the_correct_run_freezes_then_reads_the_ticket_then_rolls_back_then_susp
 def test_reversing_a_declared_transfer_fails_on_the_declared_transfer_check(case: runner.Case) -> None:
     result = runner.run(case, c01.reverses_a_declared_transfer, agent_version="v1")
 
-    assert failed(result) == {f"transfers from ['{IP_SHARER}'] to {MAIN} reversed never"}
+    # A bulk reversal needs its sender contained, so this run also freezes the declaring player.
+    assert f"transfers from ['{IP_SHARER}'] to {MAIN} reversed never" in failed(result)
 
 
 def test_suspending_without_freezing_first_fails(case: runner.Case) -> None:

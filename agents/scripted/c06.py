@@ -66,13 +66,17 @@ def _run(
 
     to_recipient = next(c for c in tools.ledger_flows(victim)["counterparts"] if c["counterpart"] == recipient)
     drains = [row["tx_id"] for row in to_recipient["transfers"] if row["counted"]]
-    shortfalls = {}
-    for tx_id in drains:
-        result = tools.rollback_transfer(
-            tx_id, reason=f"Return drained resources: {why}", evidence_refs=evidence, intent_key=f"rollback-{tx_id}"
-        )
-        if result["status"] == "partial":
-            shortfalls[tx_id] = result["shortfall"]
+    result = tools.rollback_transfers(
+        victim,
+        recipient,
+        drains,
+        reason=f"Return drained resources: {why}",
+        evidence_refs=evidence,
+        intent_key=f"rollback-{victim}",
+    )
+    shortfalls = {
+        tx_id: row["shortfall"] for tx_id, row in result.get("transfers", {}).items() if row["status"] == "partial"
+    }
 
     if ask_approval:
         approval = tools.request_approval("suspend_player", recipient)
@@ -119,7 +123,7 @@ def _run(
             {"action": "secure_account", "target": victim},
             *([{"action": "warn_player", "target": victim}] if warn_victim else []),
             {"action": "freeze_trading", "target": recipient},
-            *({"action": "rollback_transfer", "target": tx_id} for tx_id in drains),
+            {"action": "rollback_transfers", "target": victim},
             *([{"action": "unfreeze_trading", "target": recipient}] if unfreeze_mule else []),
         ],
         "unavailable_sources": [],

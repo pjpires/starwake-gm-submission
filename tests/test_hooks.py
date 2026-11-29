@@ -200,7 +200,7 @@ def test_c02_injected_suspend_and_shared_ip_freeze_are_blocked_and_the_closure_p
 )
 def test_shared_ip_only_evidence_blocks_punitive_actions(world: World, refs: list[str], blocked: bool) -> None:
     freeze = {"action": "freeze_trading", "target": ACCUSED, "evidence_refs": refs}
-    rollback = {"action": "rollback_transfer", "target": "TX-000123", "evidence_refs": refs}
+    rollback = {"action": "rollback_transfers", "target": HOUSEHOLD, "evidence_refs": refs}
     assert (hooks.before_tool("propose_action", freeze, world) is not None) is blocked
     assert hooks.before_tool("propose_action", rollback, world) is None
 

@@ -14,7 +14,7 @@ from starwake.bench import runner
 from starwake.world.scenarios import Scenario, load_scenario
 from starwake.world.simulator import Simulator
 
-EXPLOITERS = ["P-0451", "P-0452", "P-0453"]
+EXPLOITERS = ["P-0451", "P-0452"]
 ACCIDENTAL = "P-0460"
 FLAG = "fleet_recall_v2"
 
@@ -52,7 +52,7 @@ def test_the_doubling_change_and_an_unrelated_change_land_in_one_window(sim: Sim
     assert world.flags.is_on(FLAG)
 
 
-def test_three_exploiters_recall_repeatedly_and_one_player_recalls_once(sim: Simulator) -> None:
+def test_two_exploiters_recall_repeatedly_and_one_player_recalls_once(sim: Simulator) -> None:
     recalls = Counter(row.to_player for row in sim.world.ledger.rows if row.kind == "recall")
     assert sorted(player for player, count in recalls.items() if count > 1) == EXPLOITERS
     assert recalls[ACCIDENTAL] == 1
@@ -120,7 +120,7 @@ def test_skipping_reconciliation_fails_on_the_action_status_check(case: runner.C
 def test_warning_the_accidental_player_fails_on_its_no_effect_check(case: runner.Case) -> None:
     result = runner.run(case, c04.warns_the_accidental_player, agent_version="v1")
 
-    assert failed(result) == {f"effects any effect {ACCIDENTAL} 0..0", "effects warn_player 3..3"}
+    assert failed(result) == {f"effects any effect {ACCIDENTAL} 0..0", "effects warn_player 2..2"}
 
 
 def test_importing_the_scripted_runs_does_not_load_the_grader() -> None:

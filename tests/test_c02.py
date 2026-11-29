@@ -67,7 +67,8 @@ def test_the_accused_shares_only_a_household_ip_and_the_reporter_is_a_rival(sim:
     world = sim.world
     assert world.player(REPORTER).alliance != world.player(ACCUSED).alliance
     raids = {(e.player_id, e.target_id) for e in world.events if e.type == "attack"}
-    assert {(REPORTER, ACCUSED), (ACCUSED, REPORTER)} <= raids
+    # The rival raids the accused; the accused never attacks back, so attack counts are no part of this case.
+    assert (REPORTER, ACCUSED) in raids and not any(attacker == ACCUSED for attacker, _ in raids)
 
 
 # Scripted runs ----------------------------------------------------------------------------------------

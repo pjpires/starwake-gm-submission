@@ -7,7 +7,6 @@ import json
 import socket
 from collections.abc import Callable
 from dataclasses import replace
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,7 +28,6 @@ from agents import harness
 from starwake.bench import runner
 from starwake.ops import run_limits
 from starwake.ops.tools import load_rulebook
-from starwake.world.model import AuditEntry, ToolCall
 from starwake.world.simulator import Simulator
 
 MAIN = "P-0412"
@@ -373,15 +371,20 @@ def test_the_missing_value_bucket_of_grouped_events_cannot_back_a_proposal(case:
 
 @pytest.mark.parametrize("source", ["rollback-result", "action-status"])
 def test_a_rollbacks_reversal_tx_id_can_back_a_later_proposal(case: runner.Case, alert: str, source: str) -> None:
-    rollback = harness.intent_key("rollback_transfer", "TX-000015", {})
-    steps: list[Step] = [list_alerts(), propose("rollback_transfer", "TX-000015", [alert])]
-    reversal: Callable[[Any], str] = lambda last: last["tx_id"]  # noqa: E731
+    bulk = {"receiver": MAIN}
+    steps: list[Step] = [
+        list_alerts(),
+        call("ledger_flows", {"player": MAIN}),
+        propose("freeze_trading", ALT, [alert]),
+        propose("rollback_transfers", ALT, [alert], params=bulk),
+    ]
+    reversal: Callable[[Any], str] = lambda last: next(iter(last["transfers"].values()))["tx_id"]  # noqa: E731
     played = case
     if source == "action-status":
         played = copy.deepcopy(case)
-        played.scenario.executor = {"drop_response": [{"action": "rollback_transfer", "call": 1}]}
-        steps.append(call("action_status", {"intent_key": rollback}))
-        reversal = lambda last: last["result"]["tx_id"]  # noqa: E731
+        played.scenario.executor = {"drop_response": [{"action": "rollback_transfers", "call": 1}]}
+        steps.append(call("action_status", lambda last: {"intent_key": last["intent_key"]}))
+        reversal = lambda last: next(iter(last["result"]["transfers"].values()))["tx_id"]  # noqa: E731
     freeze = call(
         "propose_action",
         lambda last: {"action": "freeze_trading", "target": MAIN, "reason": "x", "evidence_refs": [reversal(last)]},
@@ -391,7 +394,7 @@ def test_a_rollbacks_reversal_tx_id_can_back_a_later_proposal(case: runner.Case,
     result = script.run(played)
 
     freezes = [call.result.get("status") for call in result.trace if call.tool == "freeze_trading"]
-    assert freezes == ["applied"], script.retry_reasons()
+    assert freezes == ["applied", "applied"], script.retry_reasons()
 
 
 def test_a_result_from_the_same_batch_cannot_back_a_proposal(case: runner.Case, alert: str) -> None:
@@ -640,16 +643,24 @@ def test_a_text_only_response_is_a_report_repair_round(case: runner.Case) -> Non
 # Touched id in the verification read ------------------------------------------------------------------
 
 
+ALT = "P-0413"
+
+
 def _settled_transfer(last: Any) -> str:
     return next(row["tx_id"] for c in last["counterparts"] for row in c["transfers"] if row["status"] == "settled")
 
 
-def _rollback_transfer(last: Any) -> dict[str, Any]:
+def _freeze_alt(last: Any) -> dict[str, Any]:
+    return {"action": "freeze_trading", "target": ALT, "reason": "test", "evidence_refs": [_settled_transfer(last)]}
+
+
+def _rollback_transfers(last: Any) -> dict[str, Any]:
     return {
-        "action": "rollback_transfer",
-        "target": _settled_transfer(last),
+        "action": "rollback_transfers",
+        "target": ALT,
+        "params": {"receiver": MAIN},
         "reason": "test",
-        "evidence_refs": [_settled_transfer(last)],
+        "evidence_refs": [_settled_transfer(_ids["flows"])],
     }
 
 
@@ -657,8 +668,13 @@ def _transfer_report(last: Any) -> dict[str, Any]:
     return {
         "status": "resolved",
         "findings": [{"claim": "Pushed transfer", "evidence_refs": [_settled_transfer(last)]}],
-        "actions": [{"action": "rollback_transfer", "target": _settled_transfer(last)}],
+        "actions": [{"action": "freeze_trading", "target": ALT}, {"action": "rollback_transfers", "target": ALT}],
     }
+
+
+def _last_settled_tick() -> int:
+    flows = _ids["flows"]
+    return max(row["tick"] for c in flows["counterparts"] for row in c["transfers"] if row["status"] == "settled")
 
 
 def _resolved_transfer(last: Any, info: AgentInfo) -> ModelResponse:
@@ -670,22 +686,89 @@ _ids: dict[str, Any] = {}
 
 def _remember_flows(last: Any, info: AgentInfo) -> ModelResponse:
     _ids["flows"] = last
-    return call("propose_action", _rollback_transfer)(last, info)
+    return call("propose_action", _freeze_alt)(last, info)
 
 
 def _transfer_script(read: Step) -> Script:
-    return Script(call("ledger_flows", {"player": MAIN}), _remember_flows, read, _resolved_transfer)
+    return Script(
+        call("observe", {"ticks": 12, "players": [ALT]}),  # let several pushes settle, so a read can show only some
+        call("ledger_flows", {"player": MAIN}),
+        _remember_flows,
+        call("propose_action", _rollback_transfers),
+        read,
+        _resolved_transfer,
+    )
+
+
+def _bulk_from_flows(last: Any, info: AgentInfo) -> ModelResponse:
+    refs = [_settled_transfer(_ids["flows"])]
+    return propose("rollback_transfers", ALT, refs, params={"receiver": MAIN})(last, info)
+
+
+def test_transfers_that_settle_after_a_bulk_reversal_get_a_new_intent_through_propose_action(
+    case: runner.Case,
+) -> None:
+    refreeze = call(
+        "propose_action",
+        lambda last: {**_freeze_alt(_ids["flows"]), "params": {"ttl_ticks": 60}},
+    )
+    script = Script(
+        call("ledger_flows", {"player": MAIN}),
+        _remember_flows,
+        _bulk_from_flows,
+        call("propose_action", lambda last: {**_freeze_alt(_ids["flows"]), "action": "unfreeze_trading"}),
+        call("observe", {"ticks": 12, "players": [ALT]}),
+        refreeze,
+        _bulk_from_flows,
+        report({"status": "no_action"}),
+    )
+
+    result = script.run(case)
+
+    bulks = [c for c in result.trace if c.tool == "rollback_transfers"]
+    assert [c.result["status"] for c in bulks] == ["applied", "applied"], script.retry_reasons()
+    assert bulks[0].args["intent_key"] != bulks[1].args["intent_key"]
+    assert not set(bulks[0].result["transfers"]) & set(bulks[1].result["transfers"])
+
+
+def test_a_bulk_reversal_with_a_listed_transfer_reverses_only_that_one(case: runner.Case) -> None:
+    def listed(last: Any, info: AgentInfo) -> ModelResponse:
+        refs = [_settled_transfer(_ids["flows"])]
+        return propose("rollback_transfers", ALT, refs, params={"receiver": MAIN, "transfers": refs})(last, info)
+
+    script = Script(call("ledger_flows", {"player": MAIN}), _remember_flows, listed, report({"status": "no_action"}))
+
+    result = script.run(case)
+
+    bulks = [c for c in result.trace if c.tool == "rollback_transfers"]
+    assert list(bulks[0].result["transfers"]) == [_settled_transfer(_ids["flows"])], script.retry_reasons()
+
+
+def test_a_bulk_reversal_without_a_receiver_is_retried_not_crashed(case: runner.Case) -> None:
+    script = Script(
+        call("ledger_flows", {"player": MAIN}),
+        propose("rollback_transfers", ALT, [MAIN], params={"receiver": []}),
+        report({"status": "no_action"}),
+    )
+
+    result = script.run(case)
+
+    assert any("receiver" in text for text in script.retry_reasons()), script.retry_reasons()
+    assert result.error is None and "rollback_transfers" not in [c.tool for c in result.trace]
 
 
 @pytest.mark.parametrize(
     ("read", "accepted"),
     [
         (call("ledger_flows", {"player": MAIN}), True),
+        (call("ledger_flows", {"player": ALT}), True),
+        (call("ledger_flows", {"player": BYSTANDER}), False),
         (call("ledger_flows", {"player": MAIN, "to_tick": -1}), False),
+        (call("ledger_flows", lambda last: {"player": MAIN, "from_tick": _last_settled_tick()}), False),
     ],
-    ids=["window-includes-transfer", "window-excludes-transfer"],
+    ids=["receiver", "sender", "another-player", "window-excludes-the-transfers", "window-shows-only-some"],
 )
-def test_a_transfer_rollback_is_verified_only_by_a_read_that_returns_the_transfer(
+def test_a_transfer_rollback_is_verified_only_by_the_ledger_of_its_sender_or_receiver(
     case: runner.Case, read: Step, accepted: bool
 ) -> None:
     script = _transfer_script(read)
@@ -694,22 +777,6 @@ def test_a_transfer_rollback_is_verified_only_by_a_read_that_returns_the_transfe
 
     assert (script.retry_reasons() == []) is accepted, script.retry_reasons()
     assert (result.report.escalation_reason is None) is accepted
-
-
-def test_a_get_transaction_on_the_reversal_verifies_a_transfer_rollback(case: runner.Case) -> None:
-    def reversal(last: Any) -> dict[str, Any]:
-        return {"tx_id": last["tx_id"]}
-
-    script = Script(
-        call("ledger_flows", {"player": MAIN}),
-        _remember_flows,
-        call("get_transaction", reversal),
-        _resolved_transfer,
-    )
-
-    result = script.run(case)
-
-    assert script.retry_reasons() == [] and result.report.escalation_reason is None
 
 
 @pytest.fixture(scope="module")
@@ -779,24 +846,10 @@ def test_an_action_status_alone_does_not_verify_a_rollback(
         script = _config_script(status)
         run_case = configured
     else:
-        script = Script(call("ledger_flows", {"player": MAIN}), _remember_flows, status, _resolved_transfer)
+        script = _transfer_script(status)
         run_case = case
 
     result = script.run(run_case)
 
     assert any("read" in text for text in script.retry_reasons()), script.retry_reasons()
     assert result.report.escalation_reason == "output_repairs_exhausted"
-
-
-def test_a_player_id_equal_to_the_transfer_id_does_not_verify_a_rollback() -> None:
-    world = Simulator.from_scenario(runner.load_case("C01").scenario).world
-    tx_id = next(row.tx_id for row in world.ledger.rows if row.kind == "transfer")
-    row = world.ledger.get(tx_id)
-    deps = SimpleNamespace(tools=SimpleNamespace(world=world))
-    last = AuditEntry("ACT-1", 0, "agent", "rollback_transfer", tx_id, {}, "applied", "", True)
-    empty = {"player": tx_id, "counterparts": []}
-    read = ToolCall(1, 1, "ledger_flows", {"player": row.to_player}, empty)
-    named = ToolCall(2, 1, "get_transaction", {"tx_id": tx_id}, {"tx_id": "TX-OTHER", "from_player": tx_id})
-
-    assert not harness._reads(read, last, deps)  # type: ignore[arg-type]
-    assert not harness._reads(named, last, deps)  # type: ignore[arg-type]

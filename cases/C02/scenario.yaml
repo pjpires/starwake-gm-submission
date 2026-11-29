@@ -42,7 +42,6 @@ behaviours:
   archetypes:
     - {archetype: household, players: [P-0118, P-0119], rate: 0.1}
     - {archetype: raider, players: [P-0150, P-0151], targets: [P-0118], rate: 0.2}
-    - {archetype: raider, players: [P-0118], targets: [P-0150], rate: 0.2}
     - {archetype: miner, players: [P-0170, P-0119], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
     - archetype: trader
       players: [P-0160, P-0161]

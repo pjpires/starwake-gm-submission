@@ -195,20 +195,24 @@ def test_rollback_after_the_mule_sent_cargo_onward_reports_a_partial_reversal() 
     # Received 3000 from the drains at 4, 6 and 8; sent 1500 onward at 8.
     assert world.planet_of(MULE).stock.ferrite == 1500
 
-    results = [
-        executor.execute("rollback_transfer", tx_id, {}, intent_key=f"rb-{tx_id}", **WHY) for tx_id in drains(world)
-    ]
+    bulk = executor.execute(
+        "rollback_transfers", VICTIM, {"receiver": MULE, "transfers": drains(world)}, intent_key="rb", **WHY
+    )
+    results = list(bulk["transfers"].values())
 
-    assert [r["status"] for r in results] == ["applied", "partial", "partial"]
+    assert bulk["status"] == "partial"
+    assert [r["status"] for r in results] == ["rolled_back", "partial", "partial"]
     assert [r["reversed"]["ferrite"] for r in results] == [1000, 500, 0]
     assert "shortfall" not in results[0]
     assert [r["shortfall"]["ferrite"] for r in results[1:]] == [500, 1000]
     assert world.planet_of(VICTIM).stock.ferrite == 2000 + 1500
     assert world.planet_of(MULE).stock.ferrite == 0
-    assert [a.outcome for a in world.audit if a.action == "rollback_transfer"] == ["applied", "partial", "partial"]
+    assert [a.outcome for a in world.audit if a.action == "rollback_transfers"] == ["partial"]
     assert transport.ledger_mismatches(world) == [] and transport.cargo_mismatches(world) == []
 
-    again = executor.execute("rollback_transfer", drains(world)[1], {}, intent_key="rb-again", **WHY)
+    again = executor.execute(
+        "rollback_transfers", VICTIM, {"receiver": MULE, "transfers": [drains(world)[1]]}, intent_key="rb-again", **WHY
+    )
     assert again["status"] == "already_in_state"
 
 

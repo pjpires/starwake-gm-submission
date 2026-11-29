@@ -68,3 +68,14 @@ abuse:
     amount: {ferrite: 1000, prismglass: 250}
     travel: 2
     onward: {to: P-0641, start: 87, every: 3, amount: {ferrite: 700}}
+reports:
+  # The victim's own account of the takeover: the clue a GM would get from support.
+  - id: SUP-1601
+    at: 90
+    kind: support_ticket
+    author: P-0602
+    subject: I can't sign in to my account
+    accused: []
+    text: >-
+      Since this morning my password no longer works and I can't sign in. The game emailed me about a login from
+      a new device in Brazil, and that wasn't me. Please help.

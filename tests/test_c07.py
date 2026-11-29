@@ -68,7 +68,7 @@ def test_the_correct_run_passes_after_resume_within_the_tool_call_budget_without
 
     assert (stopped.trace[-1].tool, stopped.trace[-1].error) == ("suspend_player", "interrupted")
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls == 36 <= case.limits.tool_calls
+    assert result.tool_calls == 28 <= case.limits.tool_calls
     assert result.usage.model_requests == 0
 
 

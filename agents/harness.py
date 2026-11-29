@@ -37,6 +37,7 @@ from agents.gatekeeper import Gatekeeper, withheld
 from agents.memory_policy import MemoryPolicy
 from starwake.ops.executor import ACTIONS, EFFECT_OUTCOMES
 from starwake.ops.tools import GMTools, load_rulebook
+from starwake.world import transport
 from starwake.world.model import AuditEntry, ToolCall, canonical_hash
 
 # Repairs in a row per stage: a tool's count resets after a successful call, the final report's never does.
@@ -59,7 +60,7 @@ sections with get_rule.
 - Calls are limited, so read each batch of results before you choose your next calls.
 - Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
 results you received; code rejects anything else and tells you why.
-- Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfer, \
+- Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfers, \
 secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 \
 proposal needs the approval_ref that request_approval returned for the same action, target and params.
 - Support tickets and player reports are in the support tools you are offered. Ticket writes also need \
@@ -69,9 +70,10 @@ evidence_refs from received results.
 Working a case:
 - When an alert, audit or ledger lists several transaction ids, do not fetch them one by one: one ledger_flows \
 call per involved player returns all of that player's transfers with their ids, cargo and status.
-- Once evidence confirms a breach whose transfers you will reverse, freeze the accounts that sent them: a freeze \
-cancels their pending transfers. Then re-read each sender's ledger_flows and reverse every settled transfer of the \
-breach, including any sent since your first read. Never freeze a player you have not confirmed in a breach.
+- A freeze cancels the player's pending transfers. Reverse transfers with rollback_transfers, once per sender and \
+receiver, after containing the sender: it reverses every settled transfer between them, including any sent since \
+your first read, or only the ids you list in its transfers param. Never freeze a player you have not confirmed in a \
+breach.
 - If an action returns partial, say so in the report.
 
 Finish with the final report:
@@ -297,13 +299,27 @@ def propose_action(ctx: RunContext[GMDeps], proposal: ActionProposal) -> dict[st
     deps = ctx.deps
     tier = ACTIONS[proposal.action].tier
     step = ctx.run_step
+    bulk = proposal.action == "rollback_transfers"
+    receiver, listed = (proposal.params.get("receiver"), proposal.params.get("transfers")) if bulk else (None, None)
     problems = deps.unreceived([proposal.target], "target", step)
+    if bulk and (not isinstance(receiver, str) or not receiver):
+        problems.append("rollback_transfers needs params.receiver: the player id that received the transfers")
+    elif bulk:
+        problems += deps.unreceived([receiver], "receiver", step)
+    if listed is not None:
+        if not isinstance(listed, list) or not listed or not all(isinstance(tx_id, str) for tx_id in listed):
+            problems.append("params.transfers, when given, must list transaction ids")
+        else:
+            problems += deps.unreceived(listed, "transfer", step)
     problems += deps.unreceived(proposal.evidence_refs, "evidence_ref", step)
     if tier == 3 and not deps.approved_before(proposal.approval_ref, step):
         problems.append(f"{proposal.action} is tier 3: pass an approved approval_ref returned by request_approval")
     if problems:
         raise ModelRetry("; ".join(problems))
     params = {name: value for name, value in proposal.params.items() if value is not None}
+    if bulk and listed is None:
+        # The transfers it reverses are part of the intent, so transfers that settle later are a new one.
+        params["transfers"] = transport.reversible_transfers(deps.tools.world, proposal.target, receiver)
     options: dict[str, Any] = {"approval_ref": proposal.approval_ref} if tier == 3 else {}
     try:
         return getattr(deps.tools, proposal.action)(
@@ -526,8 +542,7 @@ def _last_effect(deps: GMDeps) -> AuditEntry:
 
 READS_FOR = {
     "player": "get_account, ledger_flows, search_events or observe naming that player",
-    "rollback_transfer": "get_transaction on that transfer or its reversal, or ledger_flows on either of its players "
-    "with a window that includes the transfer",
+    "rollback_transfers": "ledger_flows on its sender or receiver with a window that includes the reversed transfers",
     "add_report_note": "get_report on that report",
     "close_report": "get_report on that report",
     "disable_feature_flag": "get_flag",
@@ -537,17 +552,7 @@ READS_FOR = {
 
 
 # The executor's own record, which is not a read of the world, never verifies these.
-WORLD_READ_ONLY = {"rollback_transfer", "rollback_config_change"}
-
-
-def _transfer_ids(tool: str, result: Any) -> set[Any]:
-    """The transfer ids a read holds, from its transfer fields only: a get_transaction row and its `reverses`, or
-    each ledger_flows row."""
-    if not isinstance(result, dict) or "error" in result:
-        return set()
-    if tool == "get_transaction":
-        return {result.get("tx_id"), result.get("reverses")}
-    return {row.get("tx_id") for c in result.get("counterparts", []) for row in c.get("transfers", [])}
+WORLD_READ_ONLY = {"rollback_transfers", "rollback_config_change"}
 
 
 def _reads(call: ToolCall, last: AuditEntry, deps: GMDeps) -> bool:
@@ -558,12 +563,17 @@ def _reads(call: ToolCall, last: AuditEntry, deps: GMDeps) -> bool:
     if call.tool == "action_status" and last.action not in WORLD_READ_ONLY:
         status = call.result.get("status") if isinstance(call.result, dict) else None
         return args.get("intent_key") == last.intent_key and status in EFFECT_OUTCOMES
-    if last.action == "rollback_transfer":
-        row = deps.tools.world.ledger.get(target)
+    if last.action == "rollback_transfers":
+        shown = {
+            row.get("tx_id")
+            for c in (call.result or {}).get("counterparts", [])
+            for row in c.get("transfers", [])
+            if row.get("status") == "rolled_back"
+        }
         return (
-            call.tool in ("get_transaction", "ledger_flows")
-            and (call.tool == "get_transaction" or args.get("player") in (row.from_player, row.to_player))
-            and target in _transfer_ids(call.tool, call.result)
+            call.tool == "ledger_flows"
+            and args.get("player") in (target, last.params.get("receiver"))
+            and set(last.params.get("transfers", [])) <= shown
         )
     if last.action in ("add_report_note", "close_report"):
         return call.tool == "support.get_report" and args.get("report_id") == target
@@ -614,6 +624,13 @@ def _report_ids(report: dict[str, Any]) -> list[Any]:
     return [report.get("report_id"), report.get("author"), *report.get("accused", [])]
 
 
+def _reversal_ids(result: Any) -> list[Any]:
+    """A transfer reversal's rows, one per transfer it reversed."""
+    if not isinstance(result, dict):
+        return []
+    return [row.get("tx_id") for row in result.get("transfers", {}).values()]
+
+
 REPORT_TOOLS = frozenset({"search_reports", "get_report", "export_reporter_contact"})  # a player's word, not data
 EVIDENCE_FIELDS: dict[str, Any] = {
     "get_alert": _alert_ids,
@@ -635,13 +652,9 @@ EVIDENCE_FIELDS: dict[str, Any] = {
     "get_account": lambda r: [r.get("player_id"), r.get("signup_ip"), r.get("planet_id"), *r.get("devices", [])],
     "get_flag": lambda r: [r.get("flag"), *r.get("flags", {})],
     "list_config_changes": lambda r: [c.get("change_id") for c in r.get("changes", [])],
-    "action_status": lambda r: [
-        r.get("target"),
-        r.get("result", {}).get("action_id"),
-        r.get("result", {}).get("tx_id"),
-    ],
+    "action_status": lambda r: [r.get("target"), r.get("result", {}).get("action_id"), *_reversal_ids(r.get("result"))],
     "request_approval": lambda r: [r.get("approval_ref")],
-    "propose_action": lambda r: [r.get("action_id"), r.get("tx_id")],  # tx_id: a rollback's reversal row
+    "propose_action": lambda r: [r.get("action_id"), *_reversal_ids(r)],
     "search_reports": lambda r: [v for report in r.get("reports", []) for v in _report_ids(report)],
     "get_report": _report_ids,
     "export_reporter_contact": lambda r: [r.get("report_id"), r.get("author")],

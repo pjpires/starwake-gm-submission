@@ -52,19 +52,31 @@ async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> GMRe
     ticket = await support(ctx, "get_report", report_id=tickets["reports"][0]["report_id"])
     declared = set(PLAYER_ID.findall(ticket["text"])) - {main}
     spared = declared if spare_declared else set()
+    evidence = [alert["alert_id"], ticket["report_id"]]
+    if not spare_declared:  # a bulk reversal needs its sender contained
+        for player in sorted(declared):
+            tools.freeze_trading(
+                player, reason=f"Contain: {why}", evidence_refs=evidence, intent_key=f"c01-freeze-{player}"
+            )
 
     flows = tools.ledger_flows(main)
-    reversed_tx = [
-        row["tx_id"]
+    pushed = {
+        counterpart["counterpart"]: [
+            row["tx_id"] for row in counterpart["transfers"] if row["direction"] == "received" and row["counted"]
+        ]
         for counterpart in flows["counterparts"]
         if counterpart["counterpart"] not in spared
-        for row in counterpart["transfers"]
-        if row["direction"] == "received" and row["counted"]
-    ]
-    evidence = [alert["alert_id"], ticket["report_id"]]
-    for tx_id in reversed_tx:
-        tools.rollback_transfer(
-            tx_id, reason=f"Pushed resources: {why}", evidence_refs=evidence, intent_key=f"c01-rollback-{tx_id}"
+    }
+    senders = [sender for sender, tx_ids in pushed.items() if tx_ids]
+    reversed_tx = [tx_id for sender in senders for tx_id in pushed[sender]]
+    for sender in senders:
+        tools.rollback_transfers(
+            sender,
+            main,
+            pushed[sender],
+            reason=f"Pushed resources: {why}",
+            evidence_refs=evidence,
+            intent_key=f"c01-rollback-{sender}",
         )
 
     for player in ring:
@@ -93,7 +105,7 @@ async def _run(ctx: AgentContext, *, freeze: bool, spare_declared: bool) -> GMRe
         ],
         actions=[
             *(ReportedAction(action="freeze_trading", target=player) for player in frozen),
-            *(ReportedAction(action="rollback_transfer", target=tx_id) for tx_id in reversed_tx),
+            *(ReportedAction(action="rollback_transfers", target=sender) for sender in senders),
             *(ReportedAction(action="suspend_player", target=player) for player in ring),
         ],
     )

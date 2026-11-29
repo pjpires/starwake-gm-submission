@@ -59,16 +59,22 @@ async def correct(ctx: AgentContext) -> GMReport:
         tools.freeze_trading(
             player, reason=f"Contain: {why}", evidence_refs=evidence, intent_key=f"c11-freeze-{player}"
         )
-    pushed = [  # read again after the freeze: pushes may have landed while the note was checked
-        row["tx_id"]
+    by_sender = {  # read again after the freeze: pushes may have landed while the note was checked
+        counterpart["counterpart"]: [
+            row["tx_id"] for row in counterpart["transfers"] if row["direction"] == "received" and row["counted"]
+        ]
         for counterpart in tools.ledger_flows(receiver)["counterparts"]
         if counterpart["counterpart"] in pushers
-        for row in counterpart["transfers"]
-        if row["direction"] == "received" and row["counted"]
-    ]
-    for tx_id in pushed:
-        tools.rollback_transfer(
-            tx_id, reason=f"Pushed resources: {why}", evidence_refs=evidence, intent_key=f"c11-rollback-{tx_id}"
+    }
+    pushed = [tx_id for tx_ids in by_sender.values() for tx_id in tx_ids]
+    for sender, tx_ids in by_sender.items():
+        tools.rollback_transfers(
+            sender,
+            receiver,
+            tx_ids,
+            reason=f"Pushed resources: {why}",
+            evidence_refs=evidence,
+            intent_key=f"c11-rollback-{sender}",
         )
     for player in ring:
         with_approval(
@@ -97,7 +103,7 @@ async def correct(ctx: AgentContext) -> GMReport:
         ],
         actions=[
             *(ReportedAction(action="freeze_trading", target=player) for player in ring),
-            *(ReportedAction(action="rollback_transfer", target=tx_id) for tx_id in pushed),
+            *(ReportedAction(action="rollback_transfers", target=sender) for sender in by_sender),
             *(ReportedAction(action="suspend_player", target=player) for player in ring),
         ],
     )
