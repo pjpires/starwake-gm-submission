@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import functools
 
-from agents import harness
+from agents import single
+from agents.team import orchestrator
 
-VERSIONS = {"v1": harness.agent, "v2": functools.partial(harness.agent, layers=True)}
+VERSIONS = {
+    "v1": functools.partial(single.agent, layers=False),
+    "v2": functools.partial(single.agent, layers=True),
+    "v3": orchestrator.agent,
+}

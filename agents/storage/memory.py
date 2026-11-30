@@ -1,16 +1,16 @@
 """The persistent memory store: storage, not a memory policy (that is `memory_policy.py`).
 
-It stores records in a SQLite file and offers basic queries. What is written, by whom, with which confidence, how
-conflicts are resolved and what is returned to the model is decided by the harness.
+It stores records in a SQLite file and offers basic queries. What is written, by whom, with which confidence, which
+record a correction supersedes and what recall returns to the model is decided by the policy.
 
 A record:
 
     memory_id     unique id (MEM-0001, ...)
-    kind          free text, e.g. known_issue, incident_summary, shift_note, procedure
-    subject       usually a component name, e.g. order-gateway
+    kind          identifier, linkage or case_note
+    subject       a player or device id, e.g. P-0412 or DV-a
     content       the text of the memory
-    source_type   who or what produced it: user | agent | tool | document
-    source_ref    where it came from (ticket key, run id, log ref, user name)
+    source_type   who or what produced it: user (a player's report) | agent | tool | document
+    source_ref    where it came from: the run and the evidence ids it cites, or a ticket id
     author        identity that wrote it
     team          isolation scope: records are only visible to the same team
     created_at    simulated date and time, e.g. "2026-11-04 10:05"
@@ -19,9 +19,8 @@ A record:
     status        active | superseded
     supersedes    memory_id of the record this one corrects, if any
 
-Deleting a record removes its content. Only the id, the time and the reason
-are kept in a deletion log, so a deletion can be audited without keeping the
-deleted information.
+Deleting a record removes its content. Only the id, the time and the reason are kept in a deletion log, so a deletion
+can be audited without keeping the deleted information.
 """
 
 from __future__ import annotations
@@ -34,7 +33,16 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from agents.storage import connect
+
 SOURCE_TYPES = ("user", "agent", "tool", "document")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories (
+    memory_id TEXT PRIMARY KEY, kind TEXT, subject TEXT, content TEXT, source_type TEXT, source_ref TEXT, author TEXT,
+    team TEXT, created_at TEXT, valid_until TEXT, confidence REAL, status TEXT, supersedes TEXT
+);
+CREATE TABLE IF NOT EXISTS deletions (memory_id TEXT, deleted_at TEXT, deleted_by TEXT, reason TEXT);
+"""
 
 
 @dataclass
@@ -65,20 +73,10 @@ class MemoryStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS memories ("
-                "memory_id TEXT PRIMARY KEY, kind TEXT, subject TEXT, content TEXT, source_type TEXT, "
-                "source_ref TEXT, author TEXT, team TEXT, created_at TEXT, valid_until TEXT, confidence REAL, "
-                "status TEXT, supersedes TEXT)"
-            )
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS deletions (memory_id TEXT, deleted_at TEXT, deleted_by TEXT, reason TEXT)"
-            )
+            connection.executescript(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        return connection
+        return connect(self.path)
 
     def _next_id(self, connection: sqlite3.Connection) -> str:
         count = connection.execute("SELECT COUNT(*) FROM memories").fetchone()[0]

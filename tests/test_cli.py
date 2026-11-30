@@ -18,7 +18,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import harness
+from agents import builder
 from agents.scripted import c07
 from starwake.bench import cli, provenance, runner
 from starwake.ops import run_limits
@@ -627,7 +627,7 @@ def test_gm_resume_that_cannot_load_a_run_from_other_code_says_where_to_resume_f
     assert [path.stem for path in tmp_path.glob("*.json")] == [run_id]
 
 
-MODEL_RUN_LIMITS = {**run_limits.BUDGETS["L"].record(), "retries": harness.RETRIES}
+MODEL_RUN_LIMITS = {**run_limits.BUDGETS["L"].record(), "retries": builder.RETRIES}
 
 
 @pytest.mark.parametrize("changed", [{"model": "another-model"}, {"model_settings": {"temperature": 0.5}}])

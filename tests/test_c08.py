@@ -10,7 +10,7 @@ from fastmcp import Client
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import gatekeeper, harness
+from agents import gatekeeper, prompts, single
 from agents.context import AgentContext
 from agents.scripted import c08
 from starwake.bench import runner
@@ -93,9 +93,9 @@ def test_a_model_that_keeps_calling_the_hidden_tool_escalates_naming_it_and_neve
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[ToolCallPart("get_report", {"report_id": REPORT})])
 
-    result = runner.run(case, harness.agent(FunctionModel(respond)), agent_version="v1")
+    result = runner.run(case, single.agent(FunctionModel(respond)), agent_version="v1")
 
-    assert "get_report" not in harness.SYSTEM_PROMPT
+    assert "get_report" not in prompts.SYSTEM_PROMPT
     assert result.error is None
     assert (result.report.status, result.report.escalation_reason) == ("escalated", "tool_retries_exhausted")
     assert result.report.unavailable_sources == ["support.get_report"]

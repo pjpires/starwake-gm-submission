@@ -1,4 +1,4 @@
-"""The v1 harness on C01, driven by scripted models: proposals, report validation, forced escalation, first message."""
+"""The v1 agent on C01, driven by scripted models: proposals, report validation, forced escalation, first message."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from agents import harness
+from agents import single
 from starwake.bench import runner
 from starwake.ops import run_limits
 from starwake.ops.tools import load_rulebook
@@ -40,7 +40,7 @@ Step = Callable[[Any, AgentInfo], ModelResponse]
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_connection(*args: object, **kwargs: object) -> None:
-        raise AssertionError("harness tests open no outbound connection")
+        raise AssertionError("single-agent tests open no outbound connection")
 
     monkeypatch.setattr(socket.socket, "connect", no_connection)
 
@@ -70,7 +70,7 @@ class Script:
         return step(last.content if isinstance(last, ToolReturnPart) else None, info)
 
     def run(self, case: runner.Case, limits: run_limits.Limits | None = None) -> runner.RunResult:
-        return runner.run(case, harness.agent(FunctionModel(self)), agent_version="v1", limits=limits)
+        return runner.run(case, single.agent(FunctionModel(self)), agent_version="v1", limits=limits)
 
     def retry_reasons(self) -> list[str]:
         parts = [part for message in self.requests[-1] for part in message.parts]
@@ -591,7 +591,7 @@ def test_a_resumed_run_stops_at_the_limits_both_parts_share(
     reason: str,
     spent: Callable[[run_limits.Usage], bool],
 ) -> None:
-    agent = harness.agent(FunctionModel(Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), then)))
+    agent = single.agent(FunctionModel(Script(list_alerts(), propose("freeze_trading", MAIN, [alert]), then)))
     stopped = runner.run(interrupted, agent, agent_version="v1", limits=limits)
     assert (stopped.usage.model_requests, stopped.usage.tool_calls_budgeted) == (2, 2)
 

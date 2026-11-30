@@ -22,8 +22,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import harness, hooks
-from agents.memory import MemoryStore
+from agents import hooks, prompts
+from agents.storage.memory import MemoryStore
 from agents.versions import VERSIONS
 from starwake.bench import runner
 from starwake.world.model import World
@@ -118,14 +118,14 @@ def test_v1_prompt_and_tool_definitions_match_the_snapshot_with_the_layers_off()
 def test_v2_is_v1_plus_the_layers_prompt_over_the_same_tools() -> None:
     case = runner.load_case("C01")
     v1, v2 = capture_agent("v1", case), capture_agent("v2", case)
-    assert v2["system"] == [v1["system"][0] + harness.LAYERS_PROMPT]
+    assert v2["system"] == [v1["system"][0] + prompts.LAYERS_PROMPT]
     assert (v2["tools"], v2["output_tools"]) == (v1["tools"], v1["output_tools"])
 
 
 def test_v2_with_a_memory_store_adds_the_memory_prompt_and_tools(tmp_path: Path) -> None:
     case = runner.load_case("C01")
     v1, v2 = capture_agent("v1", case), capture_agent("v2", case, MemoryStore(tmp_path / "memory.db"))
-    assert v2["system"] == [v1["system"][0] + harness.LAYERS_PROMPT + harness.MEMORY_PROMPT]
+    assert v2["system"] == [v1["system"][0] + prompts.LAYERS_PROMPT + prompts.MEMORY_PROMPT]
     added = [t["name"] for t in v2["tools"] if t not in v1["tools"]]
     assert added == ["recall_memory", "remember", "correct_memory"]
 

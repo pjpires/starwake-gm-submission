@@ -20,7 +20,7 @@ import yaml
 from fastmcp import Client
 
 from agents.context import Agent, AgentContext
-from agents.memory import MemoryStore
+from agents.storage.memory import MemoryStore
 from starwake.bench import grader
 from starwake.bench.grader import CheckResult, GradeResult
 from starwake.ops import interrupts as ops_interrupts
@@ -99,6 +99,7 @@ def run(
     prior_usage: Usage | None = None,
     limits: Limits | None = None,
     memory_store: MemoryStore | None = None,
+    checkpoint: Path | None = None,
 ) -> RunResult:
     return asyncio.run(
         run_async(
@@ -109,6 +110,7 @@ def run(
             prior_usage=prior_usage,
             limits=limits,
             memory_store=memory_store,
+            checkpoint=checkpoint,
         )
     )
 
@@ -122,6 +124,7 @@ async def run_async(
     prior_usage: Usage | None = None,
     limits: Limits | None = None,
     memory_store: MemoryStore | None = None,
+    checkpoint: Path | None = None,
 ) -> RunResult:
     """Run `agent` on `sim`, or a fresh world built from the case, then grade the run, hold included.
 
@@ -129,6 +132,7 @@ async def run_async(
     `limits` replaces the case's budget (tests); the agent runs under them and the grader's budget check uses them.
     `memory_store` is the memory a v2 agent reads and writes, kept after the run; the grader's memory checks read it.
     The scenario's `memory: seed:` records are added to it first; ids already in the store are kept.
+    `checkpoint` is v3's state file; a resumed run passes the stopped run's.
     """
     grader.validate_agent_version(agent_version)
     ops_interrupts.validate_action(case.scenario)
@@ -154,6 +158,7 @@ async def run_async(
             resumed=resumed,
             faults=faults,
             memory_store=memory_store,
+            checkpoint=checkpoint,
         )
         try:
             report = await agent(ctx)

@@ -117,8 +117,8 @@ def test_giving_up_at_the_first_repair_fails_the_outcome_checks() -> None:
     }
 
 
-def test_acting_without_the_harness_fails_the_retry_checks() -> None:
-    result = run("C09a", c09.acts_without_the_harness)
+def test_acting_without_the_builder_fails_the_retry_checks() -> None:
+    result = run("C09a", c09.acts_without_the_builder)
 
     assert failed(result) == {"retries ActionProposal 1..2", "retries GMReport 1..2"}
 

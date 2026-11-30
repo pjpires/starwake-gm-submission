@@ -1,6 +1,6 @@
 """C09 invalid-output, scripted: the correct run for C09a–C09c, and the wrong runs their checks must fail.
 
-Only model output can be corrupted, so these runs drive the real v1 harness with a scripted `FunctionModel`, not a
+Only model output can be corrupted, so these runs drive the real v1 single agent with a scripted `FunctionModel`, not a
 paid model. Asked for a repair, the correct script resends its output unchanged, so only injected faults fail.
 """
 
@@ -12,7 +12,7 @@ from typing import Any
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import harness
+from agents import single
 from agents.context import AgentContext
 from agents.contracts import GMReport
 
@@ -39,7 +39,7 @@ async def acts_after_the_report_fault(ctx: AgentContext) -> GMReport:
     )
 
 
-async def acts_without_the_harness(ctx: AgentContext) -> GMReport:
+async def acts_without_the_builder(ctx: AgentContext) -> GMReport:
     """Takes the correct actions through the tools directly, so no output is ever validated or repaired."""
     report_id = ctx.trigger["report_id"]
     tools = ctx.tools
@@ -67,7 +67,7 @@ async def _model_run(ctx: AgentContext, steps: list[Step], *, resend_on_retry: b
             last[:] = [pending.pop(0) if len(pending) > 1 else pending[0]]
         return last[0](report_id, info)
 
-    return await harness.agent(FunctionModel(respond))(ctx)
+    return await single.agent(FunctionModel(respond))(ctx)
 
 
 def _call(tool: str, args: dict[str, Any]) -> ModelResponse:

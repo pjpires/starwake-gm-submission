@@ -1,4 +1,4 @@
-"""v2 memory: the store's policy, its tools in the harness, persistence across processes and the grader check."""
+"""v2 memory: the store's policy, its tools in the builder, persistence across processes and the grader check."""
 
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import harness
-from agents.memory import MemoryStore
+from agents import builder
 from agents.memory_policy import TEAM, MemoryPolicy
+from agents.storage.memory import MemoryStore
 from agents.versions import VERSIONS
 from starwake.bench import cli, runner
 from starwake.world.clock import SimClock
@@ -27,7 +27,7 @@ CLOCK = SimClock.from_date("2026-11-20")
 DAY = 144
 REPO = Path(__file__).resolve().parents[1]
 OPEN = (  # a fresh process opening the store, as a later run would
-    "import sys; from agents.memory import MemoryStore; from agents.memory_policy import MemoryPolicy; "
+    "import sys; from agents.storage.memory import MemoryStore; from agents.memory_policy import MemoryPolicy; "
     "from starwake.world.clock import SimClock; "
     "m = MemoryPolicy(MemoryStore(sys.argv[1]), SimClock.from_date('2026-11-20'))"
 )
@@ -163,7 +163,7 @@ def test_writes_survive_the_process_and_a_new_process_recalls_the_correction(tmp
     assert [m["content"] for m in json.loads(out.stdout)["memories"]] == ["P-0099 never used DV-a"]
 
 
-# Harness tools ----------------------------------------------------------------------------------------
+# Builder tools ----------------------------------------------------------------------------------------
 
 
 class Script:
@@ -261,7 +261,7 @@ def test_memory_is_refused_for_v1(tmp_path: Path, capsys: pytest.CaptureFixture[
 
 
 def test_a_recalled_note_id_is_never_evidence_and_only_player_reports_make_a_claim() -> None:
-    deps = harness.GMDeps(tools=None, tool_call_limit=10)  # type: ignore[arg-type]
+    deps = builder.GMDeps(tools=None, tool_call_limit=10)  # type: ignore[arg-type]
     deps.receive("recall_memory", {"memories": [{"memory_id": "MEM-0001"}]}, 1)
     deps.receive("get_report", {"report_id": "RPT-0001", "author": "P-0001", "accused": ["P-0002"]}, 1)
 

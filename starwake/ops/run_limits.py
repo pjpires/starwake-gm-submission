@@ -1,4 +1,4 @@
-"""Per-run limits by budget: totals across all agents, a resumed run included. The harness enforces them, and the
+"""Per-run limits by budget: totals across all agents, a resumed run included. The agent builder enforces them, and the
 grader checks every run against them. Each check file names its budget, e.g. `budget: M`.
 
 The only place the numbers live; the runner hands an agent its case's limits, and `Usage` records what it spent.

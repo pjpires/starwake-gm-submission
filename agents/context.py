@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastmcp import Client
 
-from agents.memory import MemoryStore
+from agents.storage.memory import MemoryStore
 from starwake.ops.faults import AgentFaults
 from starwake.ops.run_limits import Limits, Usage
 from starwake.ops.tools import GMTools
@@ -38,6 +39,8 @@ class AgentContext:
     resumed: bool = False
     # v2's persistent memory; None runs without memory.
     memory_store: MemoryStore | None = None
+    # v3's checkpoint file, `runs/<id>/state.db`; None keeps it in memory, so an interrupted run cannot resume.
+    checkpoint: Path | None = None
 
 
 Agent = Callable[[AgentContext], Awaitable[Any]]

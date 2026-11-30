@@ -51,12 +51,18 @@ class Hooks(WrapperToolset[Any]):
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
     ) -> Any:
         world = ctx.deps.tools.world
-        problem = before_tool(name, tool_args, world)
+        problem = check_call(name, tool_args, world)
         if problem is not None:
-            _audit(world, "before_tool", _target(name, tool_args), "blocked", _blocked(name, tool_args), problem)
             return {"error": "blocked_by_guardrail", "reason": problem}
         result = await super().call_tool(name, tool_args, ctx, tool)
         return after_tool(world, name, result)
+
+
+def check_call(name: str, args: dict[str, Any], world: World) -> str | None:
+    problem = before_tool(name, args, world)
+    if problem is not None:
+        _audit(world, "before_tool", _target(name, args), "blocked", _blocked(name, args), problem)
+    return problem
 
 
 def before_tool(name: str, args: dict[str, Any], world: World) -> str | None:

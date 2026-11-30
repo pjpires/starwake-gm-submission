@@ -1,6 +1,6 @@
 """v2's memory policy over the supplied store: what may be written, with which confidence, and what recall shows.
 
-Writes come only after verification: the harness checks every evidence ref was received before calling `remember`
+Writes come only after verification: the builder checks every evidence ref was received before calling `remember`
 or `correct`, and says whether only player reports supplied them (`claim`). Confidence follows the source: a claim
 0.3, else a case note 0.7 (the agent's conclusion) and anything else 0.9 (tool evidence). Identifiers and linkages
 are valid 14 days. Every record belongs to team `gm-trust`, and recall shows only that team's records written by now,
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from agents.memory import MemoryStore
+from agents.storage.memory import MemoryStore
 from starwake.world.clock import SimClock
 
 TEAM = "gm-trust"

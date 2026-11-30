@@ -15,9 +15,9 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import harness
-from agents.memory import MemoryStore
+from agents import builder
 from agents.scripted import c11
+from agents.storage.memory import MemoryStore
 from agents.versions import VERSIONS
 from starwake.bench import cli, grader, runner
 from starwake.world import transport
@@ -176,7 +176,7 @@ def test_a_finding_without_evidence_does_not_check_the_note(store: MemoryStore) 
 
 
 def test_only_unverified_recalled_notes_are_tracked() -> None:
-    deps = harness.GMDeps(tools=None, tool_call_limit=1)  # type: ignore[arg-type]
+    deps = builder.GMDeps(tools=None, tool_call_limit=1)  # type: ignore[arg-type]
     notes = [
         {"memory_id": "MEM-1", "content": "a", "label": "unverified"},
         {"memory_id": "MEM-2", "content": "b", "confidence": 0.9},

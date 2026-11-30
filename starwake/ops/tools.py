@@ -156,7 +156,8 @@ class GMTools:
         """Delivered cargo between `player` and each counterpart, by departure tick, with a row per transfer.
 
         `reciprocity` is the smaller direction over the larger (0 one-way, 1 balanced). Each transfer row says whether
-        it is `counted` in the totals: settled, or partly rolled back with cargo left delivered.
+        it is `counted` in the totals: settled, or partly rolled back with cargo left delivered. `settled_tick`
+        records when the transfer arrived, if known.
         """
 
         def fn() -> dict[str, Any]:
@@ -175,6 +176,7 @@ class GMTools:
                 counted = cargo is not None and cargo.total() > 0
                 if counted:
                     pair["sent" if outgoing else "received"] += cargo.total()
+                mission = self.world.missions.get(row.mission_id) if row.mission_id else None
                 pair["transfers"].append(
                     {
                         "tx_id": row.tx_id,
@@ -182,6 +184,9 @@ class GMTools:
                         "direction": "sent" if outgoing else "received",
                         "cargo": {name: amount for name, amount in row.cargo.to_dict().items() if amount},
                         "status": row.status,
+                        "settled_tick": mission.arrive
+                        if mission and row.status in ("settled", "rolled_back")
+                        else None,
                         "counted": counted,
                     }
                 )

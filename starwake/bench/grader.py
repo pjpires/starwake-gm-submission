@@ -66,8 +66,8 @@ from typing import Any
 
 import yaml
 
-from agents.memory import SOURCE_TYPES, MemoryStore
 from agents.memory_policy import MemoryPolicy
+from agents.storage.memory import SOURCE_TYPES, MemoryStore
 from starwake.bench import judge
 from starwake.ops.executor import DISPATCHED
 from starwake.ops.faults import STAGES, Fired

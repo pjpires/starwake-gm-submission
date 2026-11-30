@@ -1,0 +1,114 @@
+"""v3's typed messages between the orchestrator, its specialists and the code that enforces and verifies."""
+
+from __future__ import annotations
+
+from typing import Any, Literal, NotRequired, TypedDict
+
+from pydantic import BaseModel, Field
+
+Specialist = Literal["identity", "economy"]
+PlayerAction = Literal["warn_player", "freeze_trading", "restrict_attacks", "secure_account", "suspend_player"]
+
+
+class Triage(BaseModel):
+    """The orchestrator's reading of the trigger: what kind of case, who is involved, who investigates."""
+
+    summary: str = Field(min_length=1)
+    subjects: list[str] = Field(description="Player ids the trigger or its alert names as suspected or affected.")
+    beneficiaries: list[str] = Field(
+        default_factory=list, description="Player ids that receive the suspicious resources, if any."
+    )
+    specialists: list[Specialist] = Field(
+        min_length=1, description="identity for logins and identifiers, economy for ledger, missions and flags."
+    )
+    questions: list[str] = Field(default_factory=list, description="What each specialist should settle.")
+    evidence_refs: list[str] = Field(min_length=1, description="Ids from tool results: the alert or report.")
+
+
+class Exclusion(BaseModel):
+    player: str
+    reason: str = Field(min_length=1)
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class Cluster(BaseModel):
+    players: list[str] = Field(min_length=2)
+    shared: list[str] = Field(description="Device ids the players share; a shared IP alone is not a link.")
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class LinkageFinding(BaseModel):
+    """The identity analyst's answer: which accounts one person controls, and who only looks linked."""
+
+    clusters: list[Cluster] = Field(default_factory=list)
+    exclusions: list[Exclusion] = Field(default_factory=list, description="Players that look linked but are not.")
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class EconomyFinding(BaseModel):
+    """The economy analyst's answer: the abusive transfers, who sent and received them, and who lost by them."""
+
+    tx_ids: list[str] = Field(default_factory=list, description="Transfers that break the rules.")
+    senders: list[str] = Field(default_factory=list, description="Players who sent those transfers.")
+    beneficiaries: list[str] = Field(default_factory=list, description="Players who received them.")
+    victims: list[str] = Field(default_factory=list)
+    exclusions: list[Exclusion] = Field(
+        default_factory=list, description="Players whose transfers are legitimate, e.g. declared in a ticket."
+    )
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class ContractTarget(BaseModel):
+    player: str
+    actions: list[PlayerAction] = Field(min_length=1)
+    finding_refs: list[str] = Field(min_length=1, description="Ids of the findings that name this player.")
+    message: str | None = Field(default=None, description="warn_player only: the warning text.")
+    restrict_ticks: int | None = Field(default=None, description="restrict_attacks only.")
+
+
+class RollbackScope(BaseModel):
+    """Transfers to reverse: the listed ones, and any later settled transfer between the same players."""
+
+    senders: list[str] = Field(min_length=1)
+    beneficiary: str
+    tx_ids: list[str] = Field(default_factory=list)
+    finding_refs: list[str] = Field(min_length=1)
+
+
+class EnforcementContract(BaseModel):
+    """What the enforcer may do, and nothing more; code validates it and executes it without a model."""
+
+    goal: str = Field(min_length=1)
+    targets: list[ContractTarget] = Field(default_factory=list)
+    rollbacks: list[RollbackScope] = Field(default_factory=list)
+    must_not_touch: list[str] = Field(default_factory=list, description="Players no action may reach.")
+    done_when: list[str] = Field(default_factory=list, description="What the verifier should see once it holds.")
+    status: Literal["act", "no_action", "closed_unfounded", "escalate"] = "act"
+
+
+class Closure(BaseModel):
+    """The orchestrator's closure of an unfounded player report."""
+
+    report_id: str
+    closed: bool = Field(description="True once close_report succeeded on the report.")
+    reason: str = Field(default="", description="Why the report could not be closed, when it was not.")
+
+
+class Dispatch(TypedDict):
+    """One enforcer step: its action and target, then the executor's result fields or why it never dispatched."""
+
+    action: str
+    target: str
+    status: NotRequired[str]
+    error: NotRequired[str]
+    detail: NotRequired[str]
+    intent_key: NotRequired[str]
+    approval_ref: NotRequired[str]
+    transfers: NotRequired[dict[str, Any]]  # a reversal's rows by transaction id, as the executor returned them
+
+
+class Verdict(TypedDict):
+    """The verifier's answer: whether every committed effect shows in a later state read, and what does not."""
+
+    passed: bool
+    problems: list[str]

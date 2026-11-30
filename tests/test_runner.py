@@ -296,7 +296,7 @@ def test_the_budget_check_grades_what_the_agent_spent(case_root: Path) -> None:
 def test_the_budget_check_counts_budgeted_calls_including_those_refused_before_the_world(case_root: Path) -> None:
     async def refused_three_calls(ctx: AgentContext) -> dict[str, Any]:
         report = await reads_the_ticket(ctx)
-        ctx.usage.tool_calls_budgeted = 5  # 2 traced calls plus 3 a harness refused before they reached the world
+        ctx.usage.tool_calls_budgeted = 5  # 2 traced calls plus 3 the builder refused before they reached the world
         return report
 
     result = runner.run(budget_case(case_root), refused_three_calls, agent_version="v1", limits=LIMITS_OF_4)

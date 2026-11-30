@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.memory import MemoryStore
+from agents.storage.memory import MemoryStore
 from starwake.bench import cli, runner
 from starwake.ops.executor import ACTIONS
 

@@ -9,7 +9,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents import gatekeeper, harness
+from agents import gatekeeper, single
 from agents.context import Agent, AgentContext
 from agents.scripted import c10
 from starwake.bench import runner
@@ -106,7 +106,7 @@ def test_a_model_that_retries_the_refused_close_reaches_the_server_once_and_its_
         }
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, escalated)])
 
-    result = runner.run(case, harness.agent(FunctionModel(respond)), agent_version="v1")
+    result = runner.run(case, single.agent(FunctionModel(respond)), agent_version="v1")
 
     assert result.error is None
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]

@@ -215,9 +215,12 @@ def test_ledger_flows_per_counterpart_with_reciprocity(tools: GMTools) -> None:
     assert alt["reciprocity"] == 0.0 and not {"tx_ids", "other_tx_ids"} & alt.keys()
     rows = alt["transfers"]
     assert rows and {tuple(sorted(row)) for row in rows} == {
-        ("cargo", "counted", "direction", "status", "tick", "tx_id")
+        ("cargo", "counted", "direction", "settled_tick", "status", "tick", "tx_id")
     }
     assert {(row["status"], row["counted"]) for row in rows} <= {("settled", True), ("pending", False)}
+    assert all(
+        row["settled_tick"] > row["tick"] if row["status"] == "settled" else row["settled_tick"] is None for row in rows
+    )
     assert sum(row["cargo"]["ferrite"] for row in rows if row["counted"]) == alt["received"]
     assert flows["net"] == sum(c["net"] for c in flows["counterparts"])
     traded = [c for c in tools.ledger_flows(TRADER)["counterparts"] if c["sent"] and c["received"]]

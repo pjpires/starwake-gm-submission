@@ -31,10 +31,10 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
-from agents import gatekeeper, harness
+from agents import builder, gatekeeper
 from agents.context import Agent
-from agents.memory import MemoryStore
 from agents.memory_policy import MemoryPolicy
+from agents.storage.memory import MemoryStore
 from agents.versions import VERSIONS
 from starwake.bench import grader, judge, provenance, report, runner
 from starwake.ops.run_limits import Usage
@@ -132,6 +132,8 @@ def main(
             return 2
         stopped_run = json.loads(stopped.read_text(encoding="utf-8"))
         args.case, args.agent = stopped_run["case"], stopped_run["agent_version"]
+        if args.agent == "v3":
+            return cannot_resume(args.run_id, stopped_run, "v3 checkpoint reconciliation is unavailable")
         # Before anything is unpickled or looked up: a run from other code may not load at all.
         if provenance.code_revision(runner.REPO_ROOT) != stopped_run.get("code_revision") and not args.allow_dirty:
             print(
@@ -186,7 +188,7 @@ def main(
                 print(missing, file=sys.stderr)
                 return 2
         make_agent, checks_for = functools.partial(VERSIONS[args.agent], model, settings), args.agent
-        limits = {**case.limits.record(), "retries": harness.RETRIES}
+        limits = {**case.limits.record(), "retries": builder.RETRIES}
 
     inputs = run_inputs(case, cases_root, limits)
     revision = inputs["code_revision"]
@@ -233,9 +235,16 @@ def main(
         with tempfile.TemporaryDirectory() as scratch:
             store = memory_store(args.agent, memory, Path(scratch), checkpoint)
             before = store.snapshot() if store is not None else None
+            state = Path(scratch) / "state.db" if args.agent == "v3" else None
             # A resumed run's limits equal the stopped run's, checked above.
             result = runner.run(
-                case, make_agent(), agent_version=checks_for, sim=sim, prior_usage=prior_usage, memory_store=store
+                case,
+                make_agent(),
+                agent_version=checks_for,
+                sim=sim,
+                prior_usage=prior_usage,
+                memory_store=store,
+                checkpoint=state,
             )
             after = store.snapshot() if store is not None else None
             batch = {"batch_id": batch_id, "run_index": index, "runs_in_batch": repeat}
@@ -245,6 +254,9 @@ def main(
             if sim is not None:
                 record["resumed_from"] = args.run_id
             path = write_run_file(runs_dir, record)
+            if state is not None and state.is_file():
+                (runs_dir / path.stem).mkdir()
+                shutil.copyfile(state, runs_dir / path.stem / "state.db")
             print_summary(record, path)
             if result.downtime_world is not None:
                 result.downtime_world.save(path.with_suffix(".pkl"))
