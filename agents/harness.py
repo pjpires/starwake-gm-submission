@@ -61,9 +61,10 @@ sections with get_rule.
 - Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
 results you received; code rejects anything else and tells you why. When code rejects a proposal or your report, \
 fix it and submit again.
-- Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfers, \
-secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 \
-proposal needs the approval_ref that request_approval returned for the same action, target and params.
+- Tier 1: warn_player, the sanction for a breach the rules say earns a warning; its message is that warning. Tier 2: \
+freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfers, secure_account. Tier 3: suspend_player, \
+disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 proposal needs the approval_ref that \
+request_approval returned for the same action, target and params.
 - Support tickets and player reports are in the support tools you are offered. Ticket writes also need \
 evidence_refs from received results.
 - A resolved report needs a read, after your last action, of a player or transaction you acted on.
@@ -88,7 +89,8 @@ checked, found unfounded and closed with close_report) or no_action (no breach a
 add_report_note and a closure close_report.
 - unavailable_sources: the name of each tool or service that failed; explain the failure in findings.
 - verification: what you read after your last action and what it showed.
-- player_messages: messages for players, if any.
+- player_messages: other messages for players, if any. Never use warn_player only to tell a player an outcome; a \
+closure's explanation goes in close_report's resolution.
 """
 
 # Added to the prompt when the v2 layers are on; with them off, v1's prompt is unchanged.
