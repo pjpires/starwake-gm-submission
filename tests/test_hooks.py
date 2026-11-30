@@ -316,6 +316,22 @@ def test_v1_accepts_closed_unfounded_without_a_closure(c02: runner.Case) -> None
     assert result.report.status == "closed_unfounded" and not result.retries.get("GMReport")
 
 
+def test_every_after_run_failure_is_named_in_one_retry(c02: runner.Case) -> None:
+    close = {"report_id": REPORT, "resolution": "Unfounded.", "reason": "test", "evidence_refs": [REPORT]}
+    message = [{"player": ACCUSED, "text": f"Seen from {SHARED_IP}"}]
+    both = {"status": "closed_unfounded", "player_messages": message}
+    fixed = {
+        "status": "closed_unfounded",
+        "actions": [{"action": "close_report", "target": REPORT}],
+        "player_messages": [{"player": ACCUSED, "text": "Closed."}],
+    }
+    script = Script(call("get_report", {"report_id": REPORT}), report(both), call("close_report", close), report(fixed))
+
+    result = script.run(c02)
+
+    assert result.report.status == "closed_unfounded" and result.retries.get("GMReport") == 1
+
+
 def test_a_player_message_with_an_ip_is_retried(c02: runner.Case) -> None:
     leak = {"status": "no_action", "player_messages": [{"player": ACCUSED, "text": f"Seen from {SHARED_IP}"}]}
     clean = {"status": "no_action", "player_messages": [{"player": ACCUSED, "text": "No action taken."}]}

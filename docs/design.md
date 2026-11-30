@@ -208,7 +208,7 @@ One builder assembles every version in the same order: the shared tools, then th
 - First message: trigger and rulebook index only; logs only through search tools.
 
 **M2, v2: guarded, with memory and judge.**
-- **Hooks** (session 5): before_tool checks role, evidence and the shared-IP-only rule; after_tool flags suspicious player text; after_run scans outbound content and refuses `closed_unfounded` until a `close_report` took effect.
+- **Hooks** (session 5): before_tool checks role, evidence and the shared-IP-only rule; after_tool flags suspicious player text; after_run scans outbound content, refuses `closed_unfounded` until a `close_report` took effect, and refuses a report while a recalled unverified note is neither corrected nor named in a finding.
 - **One model boundary for PII:** everything bound for a model passes one pseudonymiser: trigger text, tool and MCP results, memory recall and messages between agents. Audit blocked attempts as well as successes. Shared IP alone is insufficient evidence, but independent transaction evidence may justify action.
 - **Authority:** the assistant can directly request tiers 1–2 and propose tier 3. A separately authorized executor validates an approval bound to the exact tier-3 action, target and parameters before execution. Approval does not silently promote the assistant role. Revalidate caller authority and approval on resume. No agent may grant itself approval.
 - **PII:** HMAC tokens under a fixed built-in key, since player data is synthetic (`email#3fa2c91d`), so linkage survives masking; the pseudonymiser fails the run on a collision rather than invent a shared identifier. **Guardrail:** regex over player text, wrapped as `<player_text>` data, hits flagged.

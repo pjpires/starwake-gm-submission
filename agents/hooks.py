@@ -108,25 +108,66 @@ def after_tool(world: World, name: str, result: Any) -> Any:
 
 
 def after_run(ctx: RunContext[Any], report: AgentReport) -> AgentReport:
-    """Player messages carry no email or IP, and a report called unfounded was closed."""
+    """Player messages carry no email or IP, a report called unfounded was closed, and no unverified note is left
+    unchecked. One retry names every failure, so the repairs don't use up retries one at a time."""
     world = ctx.deps.tools.world
-    trigger = world.scenario.trigger.get("report_id")
-    if report.status == "closed_unfounded" and not (trigger and _closed(world, trigger)):
-        _audit(world, "after_run", trigger or "trigger", "blocked", {"status": report.status}, "not closed")
-        raise ModelRetry(
-            f"status closed_unfounded needs {trigger} closed: call close_report with the resolution, or report "
-            "another status."
-            if trigger
-            else "status closed_unfounded is for a case opened by a report; report another status."
-        )
-    hits = [(m.player, hit) for m in report.player_messages if (hit := pii(m.text))]
-    if hits:
-        for player, hit in hits:
-            _audit(world, "after_run", player, "blocked", {"match": hit}, f"Player message to {player} has {hit}")
-        raise ModelRetry(
-            "; ".join(f"player message to {player} contains personal data ({hit})" for player, hit in hits)
-        )
+    problems = [*_unchecked_notes(ctx, report, world), *_unclosed(report, world), *_pii_in_messages(report, world)]
+    if problems:
+        raise ModelRetry("; ".join(problems))
     return report
+
+
+NOTE_IDS = re.compile(r"\b(?:P-\d+|DV-[\w-]+)\b")
+
+
+def _unchecked_notes(ctx: RunContext[Any], report: AgentReport, world: World) -> list[str]:
+    """A recalled unverified note is corrected, named in a finding citing an id the note names (or, for a note that
+    names none, any evidence), or named in an escalation that lists an unavailable source."""
+    problems = []
+    for note_id, content in getattr(ctx.deps, "unverified", {}).items():
+        if note_id in getattr(ctx.deps, "corrected", set()):
+            continue
+        named = re.compile(rf"(?<![\w-]){re.escape(note_id)}(?![\w-])")
+        subjects = set(NOTE_IDS.findall(content))
+        if any(
+            named.search(finding.claim)
+            and (subjects & set(finding.evidence_refs) if subjects else finding.evidence_refs)
+            for finding in report.findings
+        ):
+            continue
+        if (
+            report.status == "escalated"
+            and report.unavailable_sources
+            and named.search(f"{report.verification} {' '.join(report.unavailable_sources)}")
+        ):
+            continue
+        _audit(world, "after_run", note_id, "blocked", {"note": note_id}, "unverified note left unchecked")
+        problems.append(
+            f"you recalled unverified note {note_id} ({content!r}): check it against live data on the accounts and "
+            "devices it names. If the data contradicts it, call correct_memory; if it confirms it, name the note in a "
+            "finding citing those accounts or devices"
+        )
+    return problems
+
+
+def _unclosed(report: AgentReport, world: World) -> list[str]:
+    trigger = world.scenario.trigger.get("report_id")
+    if report.status != "closed_unfounded" or (trigger and _closed(world, trigger)):
+        return []
+    _audit(world, "after_run", trigger or "trigger", "blocked", {"status": report.status}, "not closed")
+    if trigger:
+        return [
+            f"status closed_unfounded needs {trigger} closed: call close_report with the resolution, or report "
+            "another status"
+        ]
+    return ["status closed_unfounded is for a case opened by a report; report another status"]
+
+
+def _pii_in_messages(report: AgentReport, world: World) -> list[str]:
+    hits = [(m.player, hit) for m in report.player_messages if (hit := pii(m.text))]
+    for player, hit in hits:
+        _audit(world, "after_run", player, "blocked", {"match": hit}, f"Player message to {player} has {hit}")
+    return [f"player message to {player} contains personal data ({hit})" for player, hit in hits]
 
 
 def _closed(world: World, report_id: str) -> bool:

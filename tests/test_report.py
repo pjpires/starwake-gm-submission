@@ -114,6 +114,22 @@ def test_versions_share_a_report_with_core_passes_and_capability_coverage() -> N
     assert "| C02 | v2 | guardrail after_tool hit on RPT-0237 | 0/1 |" in out
 
 
+def test_the_report_counts_raw_personal_data_each_version_sent_to_the_model() -> None:
+    raw = [
+        {"kind": "request", "parts": [{"content": "From a@b.example at 203.0.113.9 and 203.0.113.9"}]},
+        {"kind": "response", "parts": [{"content": "line\n198.51.100.7"}]},
+        {"kind": "request", "parts": [{"content": "tool result"}]},
+    ]
+    masked = [{"kind": "request", "parts": [{"content": "From email#3fa2c91d at ip#0b1c2d3e"}]}]
+    reply = [{"kind": "response", "parts": [{"content": "Final answer to c@d.example"}]}]  # never sent back
+    tagged = [{"name": "status escalated", "passed": True, "detail": "", "since": "v1"}]
+    v2 = {**record("C03", "PASS", 10, messages=masked + reply), "agent_version": "v2", "checks": tagged}
+
+    out = report.render({"a": record("C03", "PASS", 10, messages=raw), "b": v2}, "t", lambda model, usage: 0.0)
+
+    assert "| C03 | v1 | 3 |" in out and "| C03 | v2 | 0 |" in out
+
+
 def test_a_run_error_is_not_a_core_pass() -> None:
     assert not report.core_passed(record("C01", "FAIL", 5, error="PseudonymCollision: ip#"))
 

@@ -285,7 +285,11 @@ def reversal_mismatches(world: World) -> list[str]:
         if row.kind in ("cancel", "recall") and cargo != original_cargo:
             mismatches.append(
                 f"ledger: {row.tx_id} {row.kind} cargo {cargo.to_dict()} != {target} cargo {original_cargo.to_dict()}"
-                + (f"; recalls run under feature flag {RECALL_FLAG}" if row.kind == "recall" else "")
+                + (
+                    f" (sent and recalled by {original.from_player}); recalls run under feature flag {RECALL_FLAG}"
+                    if row.kind == "recall"
+                    else ""
+                )
             )
         elif row.kind == "rollback" and not (cargo.covers(Resources()) and original_cargo.covers(cargo)):
             mismatches.append(

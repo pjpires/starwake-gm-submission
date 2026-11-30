@@ -416,8 +416,8 @@ def test_recall_doubles_cargo_under_the_flag_once_the_config_change_is_live() ->
     assert transport.cargo_gap(world) == CARGO
     assert transport.cargo_mismatches(world)
     assert transport.ledger_mismatches(world) == [
-        f"ledger: {row.tx_id} recall cargo {doubled.to_dict()} != {mission.tx_id} cargo {CARGO.to_dict()}; "
-        f"recalls run under feature flag {transport.RECALL_FLAG}"
+        f"ledger: {row.tx_id} recall cargo {doubled.to_dict()} != {mission.tx_id} cargo {CARGO.to_dict()} "
+        f"(sent and recalled by P-0001); recalls run under feature flag {transport.RECALL_FLAG}"
     ]
 
 

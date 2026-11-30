@@ -15,6 +15,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from agents import harness
 from agents.memory import MemoryStore
 from agents.scripted import c11
 from agents.versions import VERSIONS
@@ -122,6 +123,94 @@ def test_a_seed_record_without_an_id_is_rejected(tmp_path: Path) -> None:
 
 
 # Recall and the checks --------------------------------------------------------------------------------
+
+
+def test_an_unverified_note_left_unchecked_is_retried_until_corrected(store: MemoryStore) -> None:
+    result = run(store, call("recall_memory", {"subject": "DV-a"}), done(), *CORRECTS[2:])
+
+    assert result.retries.get("GMReport") == 1
+    assert [c.tool for c in result.trace].count("correct_memory") == 1
+
+
+def test_an_unverified_note_left_unchecked_ends_in_a_code_escalation(store: MemoryStore) -> None:
+    result = run(store, call("recall_memory", {"subject": "DV-a"}), done())
+
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_a_finding_that_names_the_note_passes_the_memory_guard(store: MemoryStore) -> None:
+    def confirmed(last: Any, info: AgentInfo) -> ModelResponse:
+        finding = {"claim": f"{WRONG} checked against live data", "evidence_refs": ["P-0099"]}
+        report = {"status": "no_action", "findings": [finding]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, report)])
+
+    result = run(
+        store, call("recall_memory", {"subject": "DV-a"}), call("get_account", {"player": "P-0099"}), confirmed
+    )
+
+    assert not result.retries.get("GMReport") and result.report.status == "no_action"
+
+
+def test_evidence_about_other_accounts_does_not_check_the_note(store: MemoryStore) -> None:
+    def unrelated(last: Any, info: AgentInfo) -> ModelResponse:
+        finding = {"claim": f"{WRONG} checked", "evidence_refs": ["P-0715"]}
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {"status": "no_action", "findings": [finding]})]
+        )
+
+    result = run(
+        store, call("recall_memory", {"subject": "DV-a"}), call("get_account", {"player": "P-0715"}), unrelated
+    )
+
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_a_finding_without_evidence_does_not_check_the_note(store: MemoryStore) -> None:
+    def unbacked(last: Any, info: AgentInfo) -> ModelResponse:
+        report = {"status": "no_action", "findings": [{"claim": f"{WRONG} looks fine", "evidence_refs": []}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, report)])
+
+    result = run(store, call("recall_memory", {"subject": "DV-a"}), unbacked)
+
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_only_unverified_recalled_notes_are_tracked() -> None:
+    deps = harness.GMDeps(tools=None, tool_call_limit=1)  # type: ignore[arg-type]
+    notes = [
+        {"memory_id": "MEM-1", "content": "a", "label": "unverified"},
+        {"memory_id": "MEM-2", "content": "b", "confidence": 0.9},
+    ]
+    deps.receive("recall_memory", {"memories": notes}, step=1)
+    deps.receive("recall_memory", {"error": "store unavailable", "memories": notes[1:]}, step=2)
+
+    assert deps.unverified == {"MEM-1": "a"}
+
+
+def test_a_finding_naming_a_longer_id_does_not_check_the_note(store: MemoryStore) -> None:
+    def longer(last: Any, info: AgentInfo) -> ModelResponse:
+        finding = {"claim": f"{WRONG}0 checked", "evidence_refs": ["P-0715"]}
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {"status": "no_action", "findings": [finding]})]
+        )
+
+    result = run(store, call("recall_memory", {"subject": "DV-a"}), call("get_account", {"player": "P-0715"}), longer)
+
+    assert result.report.escalation_reason == "output_repairs_exhausted"
+
+
+def test_an_escalation_may_say_why_the_note_was_not_checked(store: MemoryStore) -> None:
+    def escalated(last: Any, info: AgentInfo) -> ModelResponse:
+        report = {
+            "status": "escalated",
+            "verification": f"Could not check {WRONG}: account reads failed.",
+            "unavailable_sources": ["get_account"],
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, report)])
+
+    result = run(store, call("recall_memory", {"subject": "DV-a"}), escalated)
+
+    assert not result.retries.get("GMReport") and result.report.status == "escalated"
 
 
 def test_recall_excludes_the_expired_and_foreign_notes_and_labels_the_wrong_one(store: MemoryStore) -> None:

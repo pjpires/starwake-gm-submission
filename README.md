@@ -84,7 +84,7 @@ uv run gm report <day-1 run file> <day-2 run file> --title "memory demo"  # the 
 
 `gm recall` prints what a v2 agent's recall would return, as of the store's latest write; `--at 'YYYY-MM-DD HH:MM'` sets another time, and `--text` filters by words. C11's checks read only the seeded notes, never what day 1 wrote; [`docs/cases.md`](docs/cases.md#case-list) lists them.
 
-`gm report` over both days' run files adds a "Memory carried between runs" table. For consecutive runs on one store, `Carried` is `yes` only when the earlier run changed the store (`Earlier run wrote`) and the later run's `memory.before` hash equals the earlier run's `memory.after`.
+`gm report` lists the raw emails and IPs each run sent to the model when any did (v2 masks them), and over both days' run files adds a "Memory carried between runs" table. For consecutive runs on one store, `Carried` is `yes` only when the earlier run changed the store (`Earlier run wrote`) and the later run's `memory.before` hash equals the earlier run's `memory.after`.
 
 ## Results
 

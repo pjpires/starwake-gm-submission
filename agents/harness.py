@@ -74,8 +74,9 @@ call per involved player returns all of that player's transfers with their ids, 
 - A freeze cancels the player's pending transfers. Reverse transfers with rollback_transfers, once per sender and \
 receiver, after containing the sender (frozen, suspended, or secured when the sender is a hijacked account's \
 owner): it reverses every settled transfer between them, including any sent since your first read, or only the ids \
-you list in its transfers param. Freeze only accounts the evidence shows taking part in a breach, never a victim or \
-an account that only looks similar.
+you list in its transfers param. Read the tickets about the players first. Freeze only accounts a shared device, \
+synced logins or one-way transfers no declaration covers tie to the breach: never on a report, a shared IP or a \
+two-way trade alone, and never a victim.
 - If an action returns partial, write "partial" in the report and say what it left undone.
 
 Finish with the final report:
@@ -148,6 +149,8 @@ class GMDeps:
     sources: dict[str, set[str]] = field(default_factory=dict)  # id -> the tools whose results carried it
     # Recalled note ids, kept apart from `received`: a note may be corrected, but never cited as evidence.
     recalled: dict[str, int] = field(default_factory=dict)
+    unverified: dict[str, str] = field(default_factory=dict)  # recalled unverified note id -> its content
+    corrected: set[str] = field(default_factory=set)
 
     def receive(self, tool: str, result: Any, step: int) -> None:
         if not isinstance(result, dict) or "error" in result:
@@ -155,6 +158,8 @@ class GMDeps:
         if tool == "recall_memory":
             for note in result.get("memories", []):
                 self.recalled.setdefault(note["memory_id"], step)
+                if note.get("label") == "unverified":
+                    self.unverified.setdefault(note["memory_id"], str(note.get("content", "")))
         for value in _evidence(tool, result):
             self.received.setdefault(value, step)
             self.sources.setdefault(value, set()).add(tool)
@@ -380,11 +385,14 @@ def correct_memory(ctx: RunContext[GMDeps], memory_id: str, content: str, eviden
     _require_received(ctx, evidence_refs)
     args = {"memory_id": memory_id, "content": content, "evidence_refs": evidence_refs}
     run_ref, claim = f"run at {sim.clock.timestamp(sim.world.tick)}", ctx.deps.only_reported(evidence_refs)
-    return sim.call(
+    result = sim.call(
         "correct_memory",
         args,
         lambda: policy.correct(sim.world.tick, memory_id, content, evidence_refs, run_ref, claim=claim),
     )
+    if isinstance(result, dict) and "error" not in result:
+        ctx.deps.corrected.add(memory_id)
+    return result
 
 
 def _memory_policy(ctx: RunContext[GMDeps]) -> MemoryPolicy:

@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from agents.pii import EMAIL, IPV4
 from starwake.bench import runner
 
 # Every run in one report must agree on these, or its rows would not be comparable.
@@ -137,6 +138,17 @@ def render(
     if coverage:
         lines += ["", "## Capability coverage", "", "| Case | Agent | Check | Passed |", "|---|---|---|---|"]
         lines += [f"| {c} | {v} | {name} | {sum(r)}/{len(r)} |" for (c, v, name), r in sorted(coverage.items())]
+    if exposure := pii_exposure(by_case):
+        lines += [
+            "",
+            "## Personal data sent to the model",
+            "",
+            "Distinct raw emails and IPs in each run's model messages; v2 masks them before the model sees them.",
+            "",
+            "| Case | Agent | Per run |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {c} | {v} | {', '.join(map(str, counts))} |" for (c, v), counts in exposure]
     if carried := memory_carryover(runs):
         lines += [
             "",
@@ -211,3 +223,28 @@ def slug(case: str, cases_root: Path) -> str:
         return ""
     case_id = str(yaml.safe_load(scenario.read_text(encoding="utf-8")).get("id", ""))
     return case_id.removeprefix(f"{case}-")
+
+
+def pii_exposure(by_case: dict[tuple[str, str], list[dict[str, Any]]]) -> list[tuple[tuple[str, str], list[int]]]:
+    """Per case and version, the distinct raw emails and IPs each run's model requests carried; empty if none did."""
+    rows = []
+    for key in sorted(by_case, key=str):
+        counts = []
+        for record in by_case[key]:
+            messages = record.get("messages", [])
+            # What the model was sent: every request, and the replies replayed in later requests' history.
+            last_request = max((i for i, m in enumerate(messages) if m.get("kind") == "request"), default=-1)
+            text = "\n".join(_strings(messages[: last_request + 1]))
+            counts.append(len(set(EMAIL.findall(text)) | set(IPV4.findall(text))))
+        rows.append((key, counts))
+    return rows if any(any(counts) for _, counts in rows) else []
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in _strings(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []

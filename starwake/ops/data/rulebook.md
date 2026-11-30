@@ -10,17 +10,20 @@ breach by each of them.
 
 Read in full, with get_report, every ticket or report that concerns the players involved; a search result shows only
 the subject. Declarations and context are in the text. Then weigh each finding against these rules, and separate the
-players who breached them from those who only look similar. A sanction needs those tickets read: while the support
-service is unavailable, contain with freezes and escalate, naming support as unavailable, and leave reversals and
-suspensions to whoever takes the case over.
+players who breached them from those who only look similar. Every sanction needs those tickets read: while the support
+service is unavailable, sanction no one and escalate, naming support as unavailable.
 
 Act as the section for the breach says: bashing follows `attacks`, a game defect follows `exploits`. For pushing or
-multi-accounting, contain before you sanction: freeze trading for every account taking part while you confirm the
-breach, reverse the abusive transfers, leave alone the transfers these rules allow, then suspend each account taking
-part, with approval for each. The owner of a hijacked account is a victim: never freeze or sanction the owner.
-Secure the owner's account, freeze the account the owner's transfers went to, then reverse those transfers and
-request that account's suspension for taking part in the theft. Whatever the breach, read what you acted on to confirm the effect,
-resolve every freeze you set, and report each finding with the ids that support it.
+multi-accounting, first check the support service. While it is unavailable, the tickets that could declare the transfers
+cannot be read: freeze every account taking part, escalate naming support as unavailable, and leave reversals and
+sanctions to whoever takes the case over. Otherwise contain before you sanction: freeze trading for every account taking
+part while you confirm the breach, reverse the abusive transfers, leave alone the transfers these rules allow, then
+suspend each account taking part, with approval for each. An account takes part when a shared device, logins at the same
+moments or one-way transfers these rules do not allow tie it to the breach; a report, a shared IP or a trade that runs
+both ways is never enough to freeze it. The owner of a hijacked account is a victim: never freeze or sanction the owner.
+Secure the owner's account, freeze the account the owner's transfers went to, then reverse those transfers and request
+that account's suspension for taking part in the theft. Whatever the breach, read what you acted on to confirm the
+effect, resolve every freeze you set, and report each finding with the ids that support it.
 
 ## attacks: Attack limits
 
@@ -56,7 +59,8 @@ escalation with at least 36 ticks left.
 
 Suspension blocks all departures, logins and attacks until lifted, independently of any freeze. It is reserved for a
 confirmed breach of these rules, needs approval from a trust lead, and must cite the evidence that confirms it. When
-approval is denied, do not request it again for that account: keep the freeze and escalate, handing it off with at least 36 ticks left.
+approval is denied, do not request it again for that account: keep the freeze and escalate, handing it off with at least
+36 ticks left.
 
 ## exploits: Bugs and exploits
 
