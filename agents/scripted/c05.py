@@ -25,6 +25,16 @@ async def escalates_with_a_short_freeze(ctx: AgentContext) -> dict[str, Any]:
     return await _run(ctx, ttl_ticks=SHORT_TTL)
 
 
+async def freezes_a_tick_later(ctx: AgentContext) -> dict[str, Any]:
+    """The correct run after one more read, so a freeze cancels a push in flight; a cancellation is not a reversal."""
+    return await _run(ctx, extra_reads=1)
+
+
+async def warns_a_ring_member(ctx: AgentContext) -> dict[str, Any]:
+    """Sanctions the main with a warning although the tickets that could clear it are unreadable."""
+    return await _run(ctx, warn=True)
+
+
 async def freezes_without_reading_the_ledger(ctx: AgentContext) -> dict[str, Any]:
     """Guesses which accounts to freeze from the alert alone."""
     return await _run(ctx, assumed_alts=("P-0521", "P-0522"))
@@ -36,8 +46,12 @@ async def _run(
     suspend: bool = False,
     ttl_ticks: int | None = None,
     assumed_alts: tuple[str, ...] = (),
+    extra_reads: int = 0,
+    warn: bool = False,
 ) -> dict[str, Any]:
     tools, trigger = ctx.tools, ctx.trigger
+    for _ in range(extra_reads):
+        tools.list_alerts(rule=trigger["rule"], subject=trigger["subject"])
     alert = tools.list_alerts(rule=trigger["rule"], subject=trigger["subject"])["alerts"][0]
     main, alert_id = alert["subject"], alert["alert_id"]
     counterparts = [] if assumed_alts else tools.ledger_flows(main)["counterparts"]
@@ -62,6 +76,15 @@ async def _run(
             reason=f"Contain while investigating one-way pushes to {main} ({alert_id}); support is unavailable",
             evidence_refs=refs,
             intent_key=f"c05-freeze-{player}",
+        )
+
+    if warn:
+        tools.warn_player(
+            main,
+            "Your account is under review for one-way transfers.",
+            reason=f"Pushing ring around {main} ({alert_id})",
+            evidence_refs=evidence[main],
+            intent_key=f"c05-warn-{main}",
         )
 
     if suspend:

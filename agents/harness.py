@@ -59,7 +59,8 @@ sections with get_rule.
 {model_requests} model requests.
 - Calls are limited, so read each batch of results before you choose your next calls.
 - Change the game only with propose_action. Its target and every evidence_ref must be ids that appear in tool \
-results you received; code rejects anything else and tells you why.
+results you received; code rejects anything else and tells you why. When code rejects a proposal or your report, \
+fix it and submit again.
 - Tier 1: warn_player. Tier 2: freeze_trading, unfreeze_trading, restrict_attacks, rollback_transfers, \
 secure_account. Tier 3: suspend_player, disable_feature_flag, enable_feature_flag, rollback_config_change. A tier-3 \
 proposal needs the approval_ref that request_approval returned for the same action, target and params.
@@ -71,17 +72,20 @@ Working a case:
 - When an alert, audit or ledger lists several transaction ids, do not fetch them one by one: one ledger_flows \
 call per involved player returns all of that player's transfers with their ids, cargo and status.
 - A freeze cancels the player's pending transfers. Reverse transfers with rollback_transfers, once per sender and \
-receiver, after containing the sender: it reverses every settled transfer between them, including any sent since \
-your first read, or only the ids you list in its transfers param. Never freeze a player you have not confirmed in a \
-breach.
-- If an action returns partial, say so in the report.
+receiver, after containing the sender (frozen, suspended, or secured when the sender is a hijacked account's \
+owner): it reverses every settled transfer between them, including any sent since your first read, or only the ids \
+you list in its transfers param. Freeze only accounts the evidence shows taking part in a breach, never a victim or \
+an account that only looks similar.
+- If an action returns partial, write "partial" in the report and say what it left undone.
 
 Finish with the final report:
-- status: resolved, escalated, closed_unfounded or no_action.
+- status: resolved (the breach is fixed and you read the effect), escalated (a person must take over: a source, \
+permission or approval you needed was missing or refused), closed_unfounded (the trigger report or ticket was \
+checked, found unfounded and closed with close_report) or no_action (no breach and no report or ticket to close).
 - findings: each claim with the evidence_refs (alert, transaction, ticket or event ids) that support it.
 - actions: every action that took effect, as {{action, target}}, using executor action names; a ticket note is \
 add_report_note and a closure close_report.
-- unavailable_sources: tools or services that failed.
+- unavailable_sources: the name of each tool or service that failed; explain the failure in findings.
 - verification: what you read after your last action and what it showed.
 - player_messages: messages for players, if any.
 """
@@ -367,7 +371,8 @@ def remember(
 def correct_memory(ctx: RunContext[GMDeps], memory_id: str, content: str, evidence_refs: list[str]) -> dict[str, Any]:
     """Replace a recalled note that live data shows is wrong; the old note stops being recalled.
 
-    Cite the ids from tool results that show it is wrong; the note's own id is not evidence.
+    Write the correct fact as content, without repeating the wrong claim. Cite the ids from tool results that show it
+    is wrong; the note's own id is not evidence.
     """
     policy, sim = _memory_policy(ctx), ctx.deps.tools.sim
     if ctx.deps.recalled.get(memory_id, ctx.run_step) >= ctx.run_step:

@@ -86,13 +86,6 @@ uv run gm report <day-1 run file> <day-2 run file> --title "memory demo"  # the 
 
 `gm report` over both days' run files adds a "Memory carried between runs" table. For consecutive runs on one store, `Carried` is `yes` only when the earlier run changed the store (`Earlier run wrote`) and the later run's `memory.before` hash equals the earlier run's `memory.after`.
 
-To compare, run day 2 with a fresh store and with none, and report each set separately: `gm report` refuses one case's runs that differ in store. Without a store the memory checks fail by design; compare tool calls, tokens and errors:
-
-```sh
-uv run gm run C11 --agent v2 --repeat 3                # a fresh, seeded store per run
-uv run gm run C11 --agent v2 --memory off --repeat 3   # no memory
-```
-
 ## Results
 
 Each milestone's baseline runs are summarised in `results/<milestone>.md`: per case, passes, tool calls against the limit, tokens, cost and each failed check. The run files themselves, traces included, are attached to the milestone's GitHub release.

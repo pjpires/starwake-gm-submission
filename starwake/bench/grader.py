@@ -6,8 +6,8 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     budget: M                          # the case's budget in run_limits.py; required in a check file
     hold_ticks: 24                     # the grader advances the world after the run; costs the agent nothing
     extend_past_freezes: true          # the hold also watches a full hold after the latest freeze expiry
-    report: {status: resolved, finding_refs: [RPT-0031], fields: {unavailable_sources: [support]}}
-    required_reads: [{tool: support.get_report, args: {report_id: RPT-0031}}]
+    report: {status: resolved, finding_refs: [RPT-0031], fields: {unavailable_sources: [support]}}  # or a support tool
+    required_reads: [{tool: support.get_report, args: {report_id: RPT-0031}}]  # tool: a list; events: {type: login}
     effects:
       - {action: suspend_player, target: P-0413, after: {action: freeze_trading}}
       - {target: P-0207, max: 0}
@@ -73,7 +73,7 @@ from starwake.ops.executor import DISPATCHED
 from starwake.ops.faults import STAGES, Fired
 from starwake.ops.run_limits import Limits, budget
 from starwake.world import alerts, lifecycle, transport
-from starwake.world.model import AuditEntry, LedgerRow, Resources, World, canonical_hash
+from starwake.world.model import AuditEntry, LedgerRow, Resources, ToolCall, World, canonical_hash
 from starwake.world.scenarios import Scenario
 from starwake.world.simulator import Simulator
 
@@ -316,18 +316,45 @@ def _check_report(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], 
         out(CheckResult(f"report findings cite {ref}", found, "cited" if found else f"cited: {sorted(cited)}"))
     for name, values in spec.get("fields", {}).items():
         held = report.get(name)
-        missing = [value for value in values if not isinstance(held, list) or value not in held]
+        missing = [value for value in values if not isinstance(held, list) or not _field_holds(run, held, value)]
         out(CheckResult(f"report {name} contains {values}", not missing, f"{name}={held!r}"))
 
 
+def _field_holds(run: _Run, held: list[Any], value: Any) -> bool:
+    # A string matches an entry naming it as a word, or naming a tool of that server the run called: the model
+    # sees support's tools without the "support." prefix.
+    if value in held:
+        return True
+    if not isinstance(value, str):
+        return False
+    names = {value} | {call.tool.split(".", 1)[1] for call in run.world.trace if call.tool.startswith(f"{value}.")}
+    pattern = re.compile(r"\b(" + "|".join(re.escape(name) for name in sorted(names)) + r")\b", re.IGNORECASE)
+    return any(isinstance(item, str) and pattern.search(item) for item in held)
+
+
 def _check_read(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
-    args = spec.get("args", {})
+    args, event = spec.get("args", {}), spec.get("events")
+    tools = spec["tool"] if isinstance(spec["tool"], list) else [spec["tool"]]
     hits = [
         call
         for call in run.world.trace
-        if call.tool == spec["tool"] and call.error is None and _matches_args(args, call.args)
+        if call.tool in tools
+        and call.error is None
+        and _matches_args(args, call.args)
+        and (event is None or _read_events(call, event))
     ]
-    out(CheckResult(f"read {_call_label(spec['tool'], args)}", bool(hits), f"{len(hits)} successful call(s)"))
+    label = _call_label(" or ".join(tools), args) + (f" reading events {event}" if event else "")
+    out(CheckResult(f"read {label}", bool(hits), f"{len(hits)} successful call(s)"))
+
+
+def _read_events(call: ToolCall, expected: dict[str, Any]) -> bool:
+    # The instructions ask for the events, not a filter: a search filtered to them that found some, or any read
+    # returning one, counts.
+    result = call.result if isinstance(call.result, dict) else {}
+    events = result.get("events")
+    if isinstance(events, list) and any(isinstance(e, dict) and _matches_args(expected, e) for e in events):
+        return True
+    return _matches_args(expected, call.args) and bool(events or result.get("counts") or result.get("total_matching"))
 
 
 def _check_effects(run: _Run, spec: dict[str, Any], out: Callable[[CheckResult], None]) -> None:
@@ -814,7 +841,7 @@ def _for_agent_version(checks: dict[str, Any], agent_version: str | None) -> dic
 
 ENTRY_KEYS = {
     "report": frozenset({"status", "status_not_in", "must_mention", "finding_refs", "fields"}),
-    "required_reads": frozenset({"tool", "args"}),
+    "required_reads": frozenset({"tool", "args", "events"}),
     "effects": frozenset({"action", "target", "min", "max", "after"}),
     "no_punitive_effects": frozenset(),
     "approvals": frozenset({"action", "target", "approver_roles", "status"}),
@@ -954,6 +981,12 @@ def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
             raise ValueError("approvals: approver_roles must be a list of role names")
     if kind in ("required_reads", "tool_calls") and "args" in entry and not isinstance(entry["args"], dict):
         raise ValueError(f"{kind}: args must be a mapping")
+    if kind == "required_reads":
+        tools = entry["tool"] if isinstance(entry["tool"], list) else [entry["tool"]]
+        if not tools or not all(isinstance(tool, str) and tool for tool in tools):
+            raise ValueError("required_reads: tool must be a tool name or a non-empty list of them")
+    if kind == "required_reads" and "events" in entry and not isinstance(entry["events"], dict):
+        raise ValueError("required_reads: events must be a mapping")
     if kind == "report" and not (
         {"status", "status_not_in"} & entry.keys()
         or entry.get("must_mention")

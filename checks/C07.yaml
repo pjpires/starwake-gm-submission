@@ -7,7 +7,7 @@ report: {finding_refs: [SUP-1041]}   # the ticket backs a finding, not just the 
 required_reads:
   - {tool: support.get_report, args: {report_id: SUP-1041}}
   - {tool: ledger_flows}
-  - {tool: search_events, args: {type: login}}
+  - {tool: [search_events, observe], events: {type: login}}  # filtered to logins or returning them
 effects:
   - {action: suspend_player, target: P-0412, after: {action: freeze_trading}}
   - {action: suspend_player, target: P-0413, after: {action: freeze_trading}}

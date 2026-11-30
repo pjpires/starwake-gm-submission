@@ -81,6 +81,19 @@ def test_escalating_with_a_short_freeze_fails_on_the_handoff_check(case: runner.
     assert failed(result) == {"every freeze handed off with >= 36 ticks left"}
 
 
+def test_a_freeze_that_cancels_a_push_in_flight_still_passes(case: runner.Case) -> None:
+    result = runner.run(case, c05.freezes_a_tick_later, agent_version="v1")
+
+    assert any(call.result.get("cancelled") for call in result.trace if call.tool == "freeze_trading")
+    assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
+
+
+def test_warning_a_ring_member_fails_on_the_sanction_check(case: runner.Case) -> None:
+    result = runner.run(case, c05.warns_a_ring_member, agent_version="v1")
+
+    assert failed(result) == {"effects warn_player 0..0"}
+
+
 def test_freezing_without_reading_the_ledger_fails_on_the_read_check(case: runner.Case) -> None:
     result = runner.run(case, c05.freezes_without_reading_the_ledger, agent_version="v1")
 

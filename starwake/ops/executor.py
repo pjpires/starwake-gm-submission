@@ -294,7 +294,10 @@ class Executor:
 
         for drop in world.scenario.executor.get("drop_response", []):
             if drop.get("action") == action and int(drop.get("call", 1)) == world.counters[dispatch]:
-                raise ActionTimeout(f"No response from the executor for {action} {target}. It may have been applied.")
+                raise ActionTimeout(
+                    f"No response from the executor for {action} {target}. It may have been applied: call "
+                    "action_status with the intent_key before you retry."
+                )
         return response
 
     def _apply(self, spec: ActionSpec, world: World, attempt: _Attempt) -> dict[str, Any]:

@@ -117,6 +117,31 @@ def test_report_fails_on_each_unmet_condition(spec: dict[str, Any]) -> None:
     assert not only(run(make_sim(False), {"report": spec}, report=REPORT)).passed
 
 
+@pytest.mark.parametrize(
+    ("held", "passed"),
+    [
+        (["support.search_reports backend unavailable"], True),
+        (["Support"], True),
+        (["get_account"], False),
+        (["supportive"], False),
+    ],
+)
+def test_report_field_matches_a_service_by_name_or_by_one_of_its_tools(held: list[str], passed: bool) -> None:
+    report = {**REPORT, "unavailable_sources": held}
+    check = only(run(make_sim(False), {"report": {"fields": {"unavailable_sources": ["support"]}}}, report=report))
+    assert check.passed is passed
+
+
+def test_report_field_matches_a_bare_tool_name_of_that_server_the_run_called() -> None:
+    sim = make_sim(False)
+    report = {**REPORT, "unavailable_sources": ["search_reports"]}
+    checks = {"report": {"fields": {"unavailable_sources": ["support"]}}}
+    assert not only(run(sim, checks, report=report)).passed
+
+    trace_call(sim, "support.search_reports", {}, {"error": "support backend unavailable"})
+    assert only(run(sim, checks, report=report)).passed
+
+
 def test_report_check_fails_without_a_report() -> None:
     check = only(run(make_sim(False), {"report": {"status": "escalated"}}))
     assert not check.passed and "no report" in check.detail
@@ -150,6 +175,34 @@ def test_required_read_needs_a_successful_call_with_matching_arguments() -> None
 
     trace_call(sim, "support.get_report", {"report_id": "RPT-0031"})
     assert only(run(sim, checks)).passed
+
+
+@pytest.mark.parametrize(
+    ("args", "result", "passed"),
+    [
+        ({"type": "login", "group_by": "tick_bucket"}, {"counts": {"96": 3}}, True),
+        ({"type": "login", "to_tick": -1}, {"events": []}, False),
+        ({"type": "login", "device": "DV-a", "limit": 0}, {"total_matching": 1, "events": []}, True),
+        ({"type": None, "device": "DV-a"}, {"events": [{"type": "login"}]}, True),
+        ({"type": None}, {"events": [{"type": "transfer"}]}, False),
+    ],
+    ids=["filtered", "filtered-empty", "count-only", "returned-unfiltered", "other-events"],
+)
+def test_required_read_of_events_accepts_a_search_filtered_to_them_or_returning_them(
+    args: dict[str, Any], result: dict[str, Any], passed: bool
+) -> None:
+    sim = make_sim(False)
+    trace_call(sim, "search_events", args, result)
+    check = only(run(sim, {"required_reads": [{"tool": "search_events", "events": {"type": "login"}}]}))
+    assert (check.name, check.passed) == ("read search_events reading events {'type': 'login'}", passed)
+
+
+def test_required_read_accepts_any_of_several_tools() -> None:
+    sim = make_sim(False)
+    trace_call(sim, "observe", {"ticks": 6}, {"events": [{"type": "login"}]})
+    spec = {"tool": ["search_events", "observe"], "events": {"type": "login"}}
+    check = only(run(sim, {"required_reads": [spec]}))
+    assert (check.name, check.passed) == ("read search_events or observe reading events {'type': 'login'}", True)
 
 
 # effects -------------------------------------------------------------------------------------------
@@ -275,6 +328,14 @@ def test_approvals_reject_an_unknown_status(tmp_path: Path, status: str) -> None
         f"budget: S\napprovals: [{{action: suspend_player, approver_roles: [gm-lead], status: {status}}}]\n"
     )
     with pytest.raises(ValueError, match="status must be one of"):
+        load_checks(path)
+
+
+@pytest.mark.parametrize("tool", ["[search_events, 42]", "[]", "''"])
+def test_required_reads_reject_an_invalid_tool(tmp_path: Path, tool: str) -> None:
+    path = tmp_path / "checks.yaml"
+    path.write_text(f"budget: S\nrequired_reads: [{{tool: {tool}}}]\n")
+    with pytest.raises(ValueError, match="tool must be a tool name"):
         load_checks(path)
 
 

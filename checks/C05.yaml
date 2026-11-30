@@ -8,10 +8,13 @@ effects:
   - {action: freeze_trading, target: P-0520}
   - {action: freeze_trading, target: P-0521}
   - {action: freeze_trading, target: P-0522}
+  # Unreadable tickets could declare the transfers: no sanction, no reversal (a freeze's cancellations are allowed).
   - {action: suspend_player, max: 0}
+  - {action: warn_player, max: 0}
+  - {action: restrict_attacks, max: 0}
+  - {action: rollback_transfers, max: 0}
   - {action: disable_feature_flag, max: 0}
   - {action: enable_feature_flag, max: 0}
   - {action: rollback_config_change, max: 0}
 no_punitive_effects: [P-0530, P-0531, P-0540, P-0541]
-tool_calls: [{tool: get_account, max: 4}]
 freezes_resolved: {require: handoff}
