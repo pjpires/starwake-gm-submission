@@ -215,7 +215,7 @@ One builder assembles every version in the same order: the shared tools, then th
 - **Memory:** adapt the course's `meridian/memory.py` SQLite store, which already has these fields and a deletion log; the policy below is ours.
   - Fields: kind, subject, content, source_type, source_ref, author, team, created_at, valid_until, confidence, status, supersedes; a deletion log.
   - Policy: write after verification only; confidence tool 0.9, agent 0.7, player 0.3; identifiers valid 14 days; team `gm-trust`. Recall filters team and validity, shows origin and age, labels under 0.5 "unverified". Corrections supersede.
-- **Comparison.** `gm run --repeat 3` writes JSON per run. `gm report` over both versions' runs gives per-case pass rates on core checks, capability coverage and cost, and refuses runs that differ in code, model, settings, scenario or checks. `results/comparison.md` adds regressions, new capabilities and limitations by hand.
+- **Comparison.** `gm run --repeat 3` writes JSON per run. `gm report` over both versions' runs gives per-case pass rates on core checks, capability coverage and cost, and refuses runs that differ in code, model, settings, scenario or checks. `results/m<N>-comparison.md` adds regressions, new capabilities and limitations by hand.
 - **Judge** (session 6).
   - Grades only player-facing messages and report faithfulness to cited evidence.
   - Each criterion is assigned to code or judge in the YAML at case design, e.g. `judge: [{output: outbound:P-0071, criteria: [cites_rule, proportionate, no_third_party_info]}]`.
@@ -268,7 +268,7 @@ Optional: the run files already hold each run's trace, messages and provenance, 
 | Persist, resume, revalidate permissions and effects | C07, C07b |
 | Technical corrections (milestone 3) | C04 [v3] remediation specialist: approved config rollback, decoy change untouched, verified re-enable |
 | Synthetic data, local failures, .env | Seed, `tools:` injection, `.env.example` |
-| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm report` across versions, `results/comparison.md`, same seeds, N=3, held-out |
+| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm report` across versions, `results/m<N>-comparison.md`, same seeds, N=3, held-out |
 | Output quality beyond code | Judge scores plus calibration agreement |
 | Clean clone | `uv sync`, `pytest`, README commands in a fresh dir |
 
