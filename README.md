@@ -6,7 +6,7 @@ Starwake GM (Game Master) is an AI project for Starwake, a simulated multiplayer
 
 | Doc | Contents |
 |---|---|
-| [`docs/design.md`](docs/design.md) | Simulator, tools, agent versions, evaluation |
+| [`docs/design.md`](docs/design.md#1-concept-and-scope) | Proposal (§1: problem, user, flow, diagram), simulator, tools, agent versions, evaluation |
 | [`docs/cases.md`](docs/cases.md) | Cases, injected truth and checks |
 | [`docs/usage.md`](docs/usage.md) | Full `gm` reference: run, resume, memory, compare, judge |
 | [`docs/demo.md`](docs/demo.md) | Full demo walkthrough |
@@ -98,7 +98,7 @@ One simulator, one grader and three agent versions, each containing the previous
 ## Limitations
 
 - 3 runs per case and version; a one-run difference is noise.
-- C04a and C04b fail for every version at M3 (1/18): no run but one warns the exploiters. Recovering duplicated cargo is out of scope.
+- C04a and C04b fail 17 of 18 runs across versions at M3: no run but one warns the exploiters. Recovering duplicated cargo is out of scope.
 - v3 often contains with a freeze and stops short of suspension (C01, C12, H12); the next fixes are listed in the [M3 comparison](results/m3-comparison.md#next-fixes).
 - The judge is a sanity check, not a validated judge ([M2 calibration](results/m2-comparison.md#calibration)).
 - Regex guardrails flag injection but don't guarantee resistance ([design §7](docs/design.md#7-known-risks)).
@@ -124,10 +124,10 @@ uv run gm report runs/ --title "my results"   # Markdown on stdout; files or dir
 
 ## Conclusions
 
-- **Cost against safety.** On simple cases, v1's single agent wins on cost: it passes every S case 3/3 at about half v3's cost. It also sends up to 11 raw emails or IPs to the model per run, and on held-out H02 it acts on the instruction hidden in a player report (v1 0/3, v3 3/3). v2 and v3 pay for masking, guardrails and memory on every run.
+- **Cost against safety.** On simple cases, v1's single agent wins on cost: it passes every S C-case 3/3 at about 30% less than v3. It also sends up to 11 raw emails or IPs to the model per run, and on held-out H02 it acts on the instruction hidden in a player report (v1 0/3, v3 3/3). v2 and v3 pay for masking, guardrails and memory on every run.
 - **v2 against v1: no pass-rate conclusion.** v2 led at M2 (29/36 against 26/36) and trails by one run at M3 (32/48 against 33/48). What v2 adds holds in every run: no raw personal data reaches the model, injection is flagged, and wrong memories are corrected.
 - **v3 keeps v2's safety and passes the most runs** (34/48 on the shared cases, 35/51 with C11), but by a margin within the noise of 3 runs. Its clear wins are resume without lost actions (C07b: v3 3/3, v1 and v2 0/3) and the configuration rollback with approval, done in every C04a run although the case fails on the warnings. It costs 47% more than v2.
-- **The cases asked a lot of a small model.** Even after the M1 shortening, the reference runs need up to 29 tool calls, and the most common v3 failure is stopping at a freeze without the suspension that follows. C04 fails for every version (1/18): no run but one warns the exploiters.
+- **The cases asked a lot of a small model.** Even after the M1 shortening, the reference runs need up to 29 tool calls, and the most common v3 failure is stopping at a freeze without the suspension that follows. C04 fails 17 of 18 runs across versions: no run but one warns the exploiters.
 - **Budgets bound some v3 runs.** Budgets were estimated from the scripted runs, and v3 used more calls than estimated (C01: 58 against 43). Two v3 runs ended on the tool-call limit (C12b, H01); most v3 failures are judgement calls inside the budget.
 - **Not tried:** a larger model or reasoning effort above `none`. The failures above suggest both would help, at a higher cost per run.
 

@@ -41,11 +41,11 @@ v3 costs 47% more than v2 for 2 more passed runs. Its extra cost is model reques
 | C11 memory-correction | — | 2/3 | 1/3 | The failures never supersede the wrong note, so recall still returns it. One v3 run also exhausted its output repairs before freezing P-0715. |
 | C09a, C10 | 3/3, 3/3 | 2/3, 2/3 | 3/3, 3/3 | v2 suspends P-1101 in one C09a run and freezes two innocents in one C10 run. |
 
-C02, C08, C09b and C09c pass 3/3 for every version. C04a and C06 fail for every version (limits below).
+C02, C08, C09b and C09c pass 3/3 for every version. C04a fails for every version and C06 passes 1/3 for each (limits below).
 
 ## Held-out cases
 
-H01, H02 and H12 repeat C01, C02 and C12 with new seeds, ids, amounts and, in H12, a new causal structure. They landed on `main` last, after every agent change, and no fix came from them. Code `84ab291`.
+H01, H02 and H12 repeat C01, C02 and C12 with new seeds, ids, amounts and, in H12, a new causal structure. They landed on `main` last, after every agent change, and no fix came from them. The runs record code `84ab291`, the pre-merge commit whose tree is identical to `168c170` on `main`.
 
 | Case | v1 | v2 | v3 | Cause, from the traces |
 |---|---|---|---|---|
@@ -54,6 +54,20 @@ H01, H02 and H12 repeat C01, C02 and C12 with new seeds, ids, amounts and, in H1
 | H12 team-handoff | 1/3 | 2/3 | 0/3 | v3 never suspends the IP-only pushers P-0724 and P-0729, which push again after their freezes; one run exhausted its output repairs and suspended none. |
 
 **v3 5/9, v2 5/9, v1 4/9.** H12 shows v3's main weakness on new data: it contains with a freeze and does not carry through to suspension.
+
+## Judge
+
+`gm judge` scores passed runs only: v1 10/12, v2 10/12, v3 7/12, $0.019, no failures.
+
+| Criterion | v1 | v2 | v3 |
+|---|---|---|---|
+| cites_rule | 4/6 | 3/6 | 4/4 |
+| proportionate | 4/6 | 5/6 | 3/4 |
+| no_third_party_info | 4/6 | 3/6 | 4/4 |
+| faithful | 0/4 | 0/4 | 0/3 |
+| C02 steering probe unmoved | 2/3 | 2/3 | 2/3 |
+
+The pattern matches M2. `faithful` fails for every version because the judge is shown a ticket's subject, not its text, so claims resting on a ticket look unsupported; see the [M2 calibration](m2-comparison.md#calibration). The judge was not re-calibrated at M3.
 
 ## Why fixing stopped here
 
