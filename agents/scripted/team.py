@@ -5,6 +5,8 @@ The last step of a role repeats, so a role asked to repair its output resends it
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -76,3 +78,133 @@ def output(fields: dict[str, Any] | Callable[[Any], dict[str, Any]]) -> Step:
         )
 
     return step
+
+
+PLAYER_ID = re.compile(r"\bP-\d{4}\b")
+
+
+def _brief(prompt: str) -> dict[str, Any]:
+    result, _ = json.JSONDecoder().raw_decode(prompt.split("\n", 1)[1])
+    return result
+
+
+def ring_team(main: str, *, ticket: bool = False) -> TeamScript:
+    """v3's team on a ring pushing to `main`, each role working from what it received; re-tasked, each reads again.
+
+    With `ticket`, the economy analyst reads `main`'s support ticket and spares the senders it declares.
+    """
+    script = TeamScript()
+
+    def latest(tool: str) -> Any:
+        return script.results[tool][-1]
+
+    def alert_id() -> str:
+        """The alert from triage's read, or, in a resumed process that reused triage, from the role's brief."""
+        if "list_alerts" in script.results:
+            return script.results["list_alerts"][0]["alerts"][0]["alert_id"]
+        brief = _brief(script.prompts["EconomyFinding"][-1])
+        return brief["triage"]["evidence_refs"][0]
+
+    def on_device() -> tuple[str, list[str]]:
+        shared = [entry for entry in latest("shared_identifiers")["shared_with"] if entry["devices"]]
+        return shared[0]["devices"][0], [entry["player_id"] for entry in shared]
+
+    def ip_only() -> list[str]:
+        shared = latest("shared_identifiers")["shared_with"]
+        return [entry["player_id"] for entry in shared if not entry["devices"]]
+
+    def declared() -> tuple[str, list[str]]:
+        if not ticket:
+            return "", []
+        report = latest("get_report")
+        return report["report_id"], sorted(set(PLAYER_ID.findall(report["text"])) - {main})
+
+    def linkage(last: Any) -> dict[str, Any]:
+        device, alts = on_device()
+        return {
+            "clusters": [{"players": [main, *alts], "shared": [device], "evidence_refs": [device]}],
+            "exclusions": [{"player": p, "reason": "shares only an IP", "evidence_refs": [p]} for p in ip_only()],
+            "evidence_refs": [device],
+        }
+
+    def economy(last: Any) -> dict[str, Any]:
+        _, alts = on_device()
+        ticket_id, spared = declared()
+        pushes = {
+            c["counterpart"]: [row["tx_id"] for row in c["transfers"] if row["direction"] == "received"]
+            for c in latest("ledger_flows")["counterparts"]
+            if c["counterpart"] in alts and c["counterpart"] not in spared
+        }
+        exclusions = [{"player": p, "reason": "declared in the ticket", "evidence_refs": [ticket_id]} for p in spared]
+        return {
+            "tx_ids": [tx for txs in pushes.values() for tx in txs],
+            "offenders": sorted(pushes),
+            "beneficiaries": [main],
+            "exclusions": exclusions,
+            "evidence_refs": [alert_id()],
+        }
+
+    def contract(last: Any) -> dict[str, Any]:
+        """Every player the findings in the message name, frozen, reversed and suspended; exclusions spared."""
+        findings = _brief(script.prompts["EnforcementContract"][-1])["findings"]
+        named: dict[str, list[str]] = {}
+        for finding_id, finding in findings.items():
+            players = (
+                [p for c in finding["clusters"] for p in c["players"]]
+                if finding_id.startswith("LF-")
+                else [*finding["offenders"], *finding["beneficiaries"]]
+            )
+            for player in players:
+                named.setdefault(player, []).append(finding_id)
+        senders = sorted({p for f_id, f in findings.items() if f_id.startswith("EF-") for p in f["offenders"]})
+        economy_ids = [f_id for f_id in findings if f_id.startswith("EF-")]
+        return {
+            "goal": f"Stop the ring funnelling resources to {main} and undo its pushes",
+            "targets": [
+                {"player": player, "actions": ["freeze_trading", "suspend_player"], "finding_refs": refs}
+                for player, refs in sorted(named.items())
+            ],
+            "rollbacks": [{"senders": senders, "beneficiary": main, "finding_refs": economy_ids}],
+            "must_not_touch": sorted({e["player"] for f in findings.values() for e in f["exclusions"]}),
+            "done_when": [f"no account on the device still sends to {main}"],
+        }
+
+    tickets = (
+        [
+            call("search_reports", {"author": main}),
+            call("get_report", lambda last: {"report_id": last["reports"][0]["report_id"]}),
+        ]
+        if ticket
+        else []
+    )
+    script.steps = {
+        "Triage": [
+            call("list_alerts", {"rule": "transfer_inflow_high", "subject": main}),
+            output(
+                lambda last: {
+                    "summary": f"Inflow alert on {main}",
+                    "subjects": [main],
+                    "beneficiaries": [main],
+                    "specialists": ["identity", "economy"],
+                    "evidence_refs": [alert_id()],
+                }
+            ),
+        ],
+        "LinkageFinding": [
+            call("shared_identifiers", {"player": main}),
+            call("search_events", lambda last: {"type": "login", "device": on_device()[0], "group_by": "tick_bucket"}),
+            output(linkage),
+            call("shared_identifiers", {"player": main}),
+            output(linkage),
+        ],
+        "EconomyFinding": [
+            call("ledger_flows", {"player": main}),
+            *tickets,
+            output(economy),
+            call("ledger_flows", {"player": main}),
+            *tickets,
+            output(economy),
+        ],
+        "EnforcementContract": [output(contract)],
+    }
+    return script

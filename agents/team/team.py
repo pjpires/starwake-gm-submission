@@ -36,6 +36,12 @@ class Team:
         self.received |= set(self.checkpoint.get("received") or [])
 
     @property
+    def tiers(self) -> list[int]:
+        """The tiers the role held when last checked: at the start, then at each resume."""
+        tiers = self.checkpoint.get("tiers")
+        return [1, 2, 3] if tiers is None else tiers
+
+    @property
     def tool_calls(self) -> int:
         return self.ctx.usage.tool_calls_budgeted or 0
 

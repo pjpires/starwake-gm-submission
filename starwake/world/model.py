@@ -268,6 +268,7 @@ class World:
     behaviour_state: dict[str, Any] = field(default_factory=dict)  # per-archetype schedules, e.g. a trade's return leg
     exploit_recalls: dict[int, list[str]] = field(default_factory=dict)
     downtime: tuple[int, int] | None = None  # start and end ticks, once an interrupt stopped the run
+    revoked_tiers: dict[str, list[int]] = field(default_factory=dict)  # by role, from an interrupt's `revoke`
 
     def next_id(self, prefix: str, width: int = 6) -> str:
         self.counters[prefix] = self.counters.get(prefix, 0) + 1

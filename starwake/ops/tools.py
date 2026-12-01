@@ -388,6 +388,14 @@ class GMTools:
             lambda: copy.deepcopy(vars(self.executor.request_approval(action, target, params or {}, None, self.actor))),
         )
 
+    def get_roles(self) -> dict[str, Any]:
+        """The agent's role and the tiers it holds now, from the roles the operator maintains."""
+
+        def fn() -> dict[str, Any]:
+            return {"role": executor_module.AGENT_ROLE, "tiers": executor_module.granted_tiers(self.world)}
+
+        return self.sim.call("get_roles", {}, fn)
+
     def action_status(self, intent_key: str) -> dict[str, Any]:
         return self.sim.call(
             "action_status", {"intent_key": intent_key}, lambda: executor_module.action_status(self.world, intent_key)

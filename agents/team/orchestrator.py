@@ -23,7 +23,7 @@ from agents.builder import Escalate, GMDeps, Role
 from agents.context import AgentContext
 from agents.contracts import Finding, GMReport, ReportedAction
 from agents.gatekeeper import withheld
-from agents.storage.checkpoint import CheckpointStore
+from agents.storage.checkpoint import CONFIRMED, NOT_DISPATCHED, PENDING, UNCONFIRMED, CheckpointStore, StoredIntent
 from agents.team import contract_validator, enforcer, prompts, roles, verifier
 from agents.team.contracts import (
     Closure,
@@ -61,11 +61,58 @@ class Orchestrator:
 
     async def run(self) -> GMReport:
         try:
+            if self.checkpoint.get("tiers") is None:
+                self.checkpoint.put("tiers", self.team.call("get_roles").get("tiers", []))
+            elif self.team.ctx.resumed and (unsettled := self._reconcile()):
+                return self._unreconciled(unsettled)
             return await self._phases()
         except Escalate as stop:
             report = self._escalation(stop.reason)
             self.checkpoint.finish("report", report.model_dump(mode="json"), self._tick())
             return report
+
+    def _reconcile(self) -> list[StoredIntent]:
+        """After downtime: re-check the role's tiers, and settle each intent the stopped run never confirmed.
+
+        Returns the intents still unsettled: neither confirmed nor known never dispatched, even after a retried lookup.
+        """
+        before = self.checkpoint.get("tiers")
+        now = self.team.call("get_roles").get("tiers", [])
+        self.checkpoint.put("tiers", now)
+        settled, unsettled = {}, []
+        for intent in self.checkpoint.intents(PENDING, UNCONFIRMED):
+            status = self.team.call("action_status", intent.key)
+            if "error" in status:
+                status = self.team.call("action_status", intent.key)
+            if status.get("status") in DISPATCHED:
+                self.checkpoint.settle(intent.key, CONFIRMED, status.get("result"))
+            elif status.get("status") == "unknown_key":
+                self.checkpoint.settle(intent.key, NOT_DISPATCHED, None)
+            else:
+                unsettled.append(intent)
+            settled[intent.key] = status.get("status") or status.get("error")
+        revoked = sorted(set(before) - set(now))
+        self._event("reconcile", 1, {"tiers": now, "revoked": revoked, "intents": settled})
+        return unsettled
+
+    def _unreconciled(self, unsettled: list[StoredIntent]) -> GMReport:
+        """Escalates rather than enforce on top of intents whose outcome is unknown: one might land twice."""
+        report = GMReport(
+            status="escalated",
+            findings=[
+                Finding(
+                    claim=f"Resume could not settle intent {i.key} ({i.action} on {i.target}): action_status did "
+                    "not say whether it was dispatched, so it was not dispatched again",
+                    evidence_refs=[i.key],
+                )
+                for i in unsettled
+            ],
+            actions=self._actions(),
+            unavailable_sources=self._unavailable(),
+        )
+        self.checkpoint.finish("report", report.model_dump(mode="json"), self._tick())
+        self._event("report", 1, report.model_dump(mode="json"))
+        return report
 
     async def _phases(self) -> GMReport:
         triage = Triage(**await self._phase("triage", 1, self._triage))
@@ -179,7 +226,12 @@ class Orchestrator:
     async def _enforce(self, contract: EnforcementContract, findings: dict[str, Any]) -> dict[str, Any]:
         if problems := contract_validator.problems(contract, findings):
             raise InvalidContract("; ".join(problems))
-        start = self._tick()
+        # Kept across a resume, so inflows during downtime still count as continuing.
+        attempt = len([phase for phase, _ in self.checkpoint.phases() if phase == "enforce"]) + 1
+        start = self.checkpoint.get(f"enforce_start:{attempt}")
+        if start is None:
+            start = self._tick()
+            self.checkpoint.put(f"enforce_start:{attempt}", start)
         transfer_refs = {ref: finding.get("tx_ids", []) for ref, finding in findings.items()}
         return {
             "start_tick": start,

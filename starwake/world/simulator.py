@@ -190,6 +190,7 @@ class Simulator:
         world = self.world
         ticks = world.scenario.interrupt["downtime_ticks"]
         world.downtime = (world.tick, world.tick + ticks)
+        world.revoked_tiers = {role: list(tiers) for role, tiers in world.scenario.interrupt.get("revoke", {}).items()}
         self.advance(ticks)
         self.commit()
 

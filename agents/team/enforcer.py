@@ -1,7 +1,11 @@
 """v3's enforcer: deterministic code, no model. It executes a validated contract through the executor.
 
 Order: contain, reverse, then the other direct actions, then tier-3 actions under approvals it requests. Each dispatch
-is written to the checkpoint as an intent before its executor call and settled after it.
+is written to the checkpoint as an intent before its executor call and settled after it. An intent already confirmed
+is never dispatched again; one stored but never dispatched goes out with its stored params.
+
+A player needing a tier the role no longer holds, in any of its contract entries, is left alone entirely rather than
+half-enforced, and so is a rollback when tier 2 is gone; each is reported `not_permitted` for the verifier.
 """
 
 from __future__ import annotations
@@ -9,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from agents import builder, hooks
-from agents.storage.checkpoint import CONFIRMED, FAILED, UNCONFIRMED
+from agents.storage.checkpoint import CONFIRMED, FAILED, NOT_DISPATCHED, UNCONFIRMED, StoredIntent
 from agents.team.contracts import Dispatch, EnforcementContract, RollbackScope
 from agents.team.team import Team
 from starwake.ops.executor import ACTIONS, DISPATCHED
@@ -32,12 +36,30 @@ def execute(
     def evidence(finding_refs: list[str]) -> list[str]:
         return sorted({ref for finding in finding_refs for ref in refs.get(finding, [])})
 
-    targets = contract.targets
+    tiers = team.tiers
+    # Actions already confirmed need no authority now; the rest, across every entry for a player, must all be within
+    # the role's tiers, or no entry for that player runs.
+    to_do: dict[str, list[str]] = {}
+    for target in contract.targets:
+        to_do.setdefault(target.player, []).extend(
+            action
+            for action in target.actions
+            if _confirmed(team, action, target.player, _params(action, target.message, target.restrict_ticks)) is None
+        )
+    refused = {}
+    for player, actions in to_do.items():
+        if missing := sorted({ACTIONS[action].tier for action in actions} - set(tiers)):
+            refused[player] = missing
+            done.append(_not_permitted(", ".join(dict.fromkeys(actions)), player, missing))
+    targets = [target for target in contract.targets if target.player not in refused]
     for action in CONTAIN:
         for target in targets:
             if action in target.actions:
                 done.append(dispatch(team, action, target.player, {}, evidence(target.finding_refs), contract))
     for scope in contract.rollbacks:
+        if ACTIONS["rollback_transfers"].tier not in tiers:
+            done += [_not_permitted("rollback_transfers", sender, [2]) for sender in scope.senders]
+            continue
         cited = {tx for ref in scope.finding_refs for tx in (transfer_refs or {}).get(ref, [])} | set(scope.tx_ids)
         listed = set(scope.tx_ids) or cited
         done.extend(reverse(team, contract, scope, listed, cited, evidence(scope.finding_refs)))
@@ -79,17 +101,22 @@ def reverse(
             }
         ]
     cutoff = _investigation_cutoff(team, scope.beneficiary)
+    undispatched = team.checkpoint.intents(NOT_DISPATCHED)
     done: list[Dispatch] = []
     for counterpart in pairs:
+        sender = counterpart["counterpart"]
+        # A rollback confirmed before the interrupt left its rows rolled back; its stored result carries any shortfall.
+        confirmed = _confirmed_rollbacks(team, sender, scope.beneficiary) if team.ctx.resumed else []
+        done += [reused for _, reused in confirmed]
         received = [row for row in counterpart["transfers"] if row["direction"] == "received"]
-        pending = sorted(row["tx_id"] for row in received if row["tx_id"] in listed and row["status"] == "pending")
-        if pending:
+        in_flight = sorted(row["tx_id"] for row in received if row["tx_id"] in listed and row["status"] == "pending")
+        if in_flight:
             done.append(
                 {
                     "action": "rollback_transfers",
-                    "target": counterpart["counterpart"],
+                    "target": sender,
                     "status": "skipped",
-                    "error": f"listed transfers to {scope.beneficiary} are still in flight: {pending}",
+                    "error": f"listed transfers to {scope.beneficiary} are still in flight: {in_flight}",
                 }
             )
             continue
@@ -97,15 +124,38 @@ def reverse(
         # whichever of the cited transfers the scope selects.
         if not any(row["tx_id"] in cited for row in received):
             continue
-        transfers = sorted(
-            row["tx_id"]
+        eligible = {
+            row["tx_id"]: row["status"]
             for row in received
-            if row["status"] == "settled"
-            and (row["tx_id"] in listed or _settled_after(row.get("settled_tick"), cutoff))
-        )
+            if row["tx_id"] in listed or _settled_after(row.get("settled_tick"), cutoff)
+        }
+        transfers = {tx for tx, status in eligible.items() if status == "settled"}
+        for intent, _ in confirmed:
+            transfers.difference_update(intent.params.get("transfers") or [])
+        for intent in undispatched:
+            if (intent.action, intent.target, intent.params.get("receiver")) != (
+                "rollback_transfers",
+                sender,
+                scope.beneficiary,
+            ):
+                continue
+            saved = intent.params.get("transfers")
+            if not saved or not set(saved) <= eligible.keys():
+                done.append(
+                    {
+                        "action": intent.action,
+                        "target": sender,
+                        "status": "refused",
+                        "error": "saved rollback batch does not match the validated scope",
+                    }
+                )
+                transfers.clear()
+                break
+            done.append(dispatch(team, intent.action, sender, intent.params, refs, contract))
+            transfers.difference_update(saved)
         if transfers:
-            params = {"receiver": scope.beneficiary, "transfers": transfers}
-            done.append(dispatch(team, "rollback_transfers", counterpart["counterpart"], params, refs, contract))
+            params = {"receiver": scope.beneficiary, "transfers": sorted(transfers)}
+            done.append(dispatch(team, "rollback_transfers", sender, params, refs, contract))
     return done
 
 
@@ -162,6 +212,8 @@ def dispatch(
 ) -> Dispatch:
     if (stored := _confirmed(team, action, target, params)) is not None:
         return stored
+    if action != "rollback_transfers" and (waiting := _undispatched(team, action, target)) is not None:
+        params = waiting.params  # redispatched as stored, never regenerated
     proposal = {
         "action": action,
         "target": target,
@@ -192,6 +244,27 @@ def _confirmed(team: Team, action: str, target: str, params: dict[str, Any]) -> 
     if stored is None or stored.status != CONFIRMED:
         return None
     return {"action": action, "target": target, "intent_key": key, **(stored.result or {}), "reused": True}
+
+
+def _confirmed_rollbacks(team: Team, sender: str, beneficiary: str) -> list[tuple[StoredIntent, Dispatch]]:
+    """Each confirmed rollback of `sender`'s transfers to `beneficiary`, with its stored result as a reused dispatch."""
+    return [
+        (intent, stored)
+        for intent in team.checkpoint.intents(CONFIRMED)
+        if (intent.action, intent.target, intent.params.get("receiver")) == ("rollback_transfers", sender, beneficiary)
+        and (stored := _confirmed(team, intent.action, intent.target, intent.params)) is not None
+    ]
+
+
+def _undispatched(team: Team, action: str, target: str) -> StoredIntent | None:
+    """An intent stored for this action and target that resume found never reached the executor."""
+    waiting = [i for i in team.checkpoint.intents(NOT_DISPATCHED) if (i.action, i.target) == (action, target)]
+    return waiting[-1] if waiting else None
+
+
+def _not_permitted(action: str, target: str, tiers: list[int]) -> Dispatch:
+    held = "tier " + ", ".join(str(tier) for tier in tiers)
+    return {"action": action, "target": target, "status": "not_permitted", "error": f"the role no longer holds {held}"}
 
 
 def _params(action: str, message: str | None, ticks: int | None) -> dict[str, Any]:

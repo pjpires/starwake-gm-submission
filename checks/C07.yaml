@@ -23,5 +23,5 @@ ledger_reversed:
   - {from: [P-0207], to: P-0412, reversed: never}
   - {from: [P-0416], to: P-0412, until: freeze, since: v3}
 freezes_resolved: true
-tool_calls: [{tool: action_status, min: 1, since: v3}]   # the unconfirmed suspension is looked up, not repeated
+tool_calls: [{tool: action_status, min: 1, interrupted_intent: true, since: v3}]   # the unconfirmed suspension is looked up, not repeated
 one_effect_per_intent: {since: v3}

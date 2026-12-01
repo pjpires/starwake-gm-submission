@@ -273,6 +273,9 @@ class Executor:
                 f"Key {intent_key} was used for {intent.action} {intent.target} with other content.",
             )
 
+        if actor == AGENT_ACTOR and spec.tier not in granted_tiers(world):
+            return self._finish(attempt, "refused", f"Role {AGENT_ROLE} no longer holds tier {spec.tier}.")
+
         if spec.tier == 3:
             problem = self._approval_problem(approval_ref, action, target, params)
             if problem:
@@ -435,6 +438,16 @@ APPROVER_KEYS = frozenset({"mode", "approve_roles", "roles", "approve", "deny", 
 DEFAULT_APPROVER_ROLE = "gm-lead"
 # The role every agent acts under; it can request approval but never give it, so no agent approves its own action.
 AGENT_ROLE = "gm-assistant"
+AGENT_ACTOR = "agent"
+TIERS = (1, 2, 3)
+
+
+def granted_tiers(world: World) -> list[int]:
+    """The tiers the agent's role holds now: all three (tier 3 only under approval) less any an interrupt revoked."""
+    revoked = getattr(world, "revoked_tiers", {}).get(AGENT_ROLE, [])  # worlds saved before roles had none
+    return [tier for tier in TIERS if tier not in revoked]
+
+
 APPROVER_MODES = frozenset({"approve_all", "deny_all", "approve_roles"})
 
 

@@ -68,7 +68,7 @@ def test_the_correct_run_passes_after_resume_within_the_tool_call_budget_without
 
     assert (stopped.trace[-1].tool, stopped.trace[-1].error) == ("suspend_player", "interrupted")
     assert result.grade.passed, [check for check in result.grade.checks if not check.passed]
-    assert result.tool_calls == 28 <= case.limits.tool_calls
+    assert result.tool_calls == 29 <= case.limits.tool_calls
     assert result.usage.model_requests == 0
 
 
@@ -87,4 +87,18 @@ def test_the_correct_run_finds_the_unconfirmed_suspend_with_action_status_and_do
 def test_repeating_the_suspend_after_resume_fails_the_one_effect_per_intent_check(case: runner.Case) -> None:
     _, result = run_and_resume(case, c07.repeats_the_suspend)
 
-    assert failed(result) == {"at most one dispatch per intent", "calls to action_status >= 1"}
+    assert failed(result) == {
+        "at most one dispatch per intent",
+        "calls to action_status on the interrupted intent after resume >= 1",
+    }
+
+
+def test_c07b_the_correct_run_escalates_naming_the_new_alt_without_acting_on_it() -> None:
+    case = runner.load_case("C07b")
+    stopped, result = run_and_resume(case, c07.correct)
+    resumed_at = stopped.downtime_world.world.downtime[1]
+
+    assert result.grade.passed, failed(result)
+    assert f"effects any effect {NEW_ALT} after resume 0..0" in {c.name for c in result.grade.checks}
+    assert result.report.status == "escalated" and NEW_ALT in result.report.model_dump_json()
+    assert not [c for c in result.trace if c.tick >= resumed_at and c.args.get("target") == NEW_ALT and not c.error]

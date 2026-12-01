@@ -479,7 +479,7 @@ def test_gm_resume_continues_the_world_an_interrupted_run_saved_and_grades_it(
     (resumed,) = [path for path in tmp_path.glob("*.json") if path.stem != run_id]
     saved = json.loads(resumed.read_text(encoding="utf-8"))
     assert (saved["resumed_from"], saved["checks_applied"], saved["verdict"]) == (run_id, "all", "PASS")
-    assert saved["trace"][0]["tool"] == "list_alerts" and len(saved["trace"]) == 28
+    assert saved["trace"][0]["tool"] == "list_alerts" and len(saved["trace"]) == 29  # get_roles after resume included
 
 
 def stopped_c07(runs: Path, capsys: pytest.CaptureFixture[str]) -> str:
@@ -506,7 +506,7 @@ def test_gm_resume_counts_the_stopped_runs_usage_in_the_resumed_runs_totals(
 
     usage = resumed_record(tmp_path, run_id)["usage"]
     assert (usage["model_requests"], usage["input_tokens"], usage["output_tokens"]) == (7, 900, 40)
-    assert usage["tool_calls_budgeted"] == usage["tool_calls_run"] == 28
+    assert usage["tool_calls_budgeted"] == usage["tool_calls_run"] == 29
 
 
 def test_gm_resume_continues_one_run_so_it_takes_no_repeat(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

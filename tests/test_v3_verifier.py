@@ -16,7 +16,7 @@ from agents import single
 from agents.builder import GMDeps
 from agents.context import AgentContext
 from agents.scripted import c12
-from agents.scripted.team import output
+from agents.scripted.team import output, ring_team
 from agents.storage.checkpoint import CheckpointStore
 from agents.team import verifier
 from agents.team.contracts import EnforcementContract
@@ -151,7 +151,7 @@ def test_the_team_trace_check_fails_a_run_whose_second_verification_failed(c12b:
 
 
 def test_a_retry_plan_that_does_not_enforce_escalates_with_the_verifiers_problems(c12b: runner.Case) -> None:
-    script = c12.team("P-0801")
+    script = ring_team(MAIN)
     first_plan = script.steps["EnforcementContract"][0]
     script.steps["EnforcementContract"] = [first_plan, output({"goal": "Nothing more to do", "status": "no_action"})]
 

@@ -48,7 +48,9 @@ CREATE TABLE IF NOT EXISTS approvals (
 """
 
 # An intent's status: written before dispatch, then what the executor said, or `unconfirmed` when it never answered.
+# Resume settles pending and unconfirmed intents by `action_status`: confirmed, or `not_dispatched` to send again.
 PENDING, CONFIRMED, FAILED, UNCONFIRMED = "pending", "confirmed", "failed", "unconfirmed"
+NOT_DISPATCHED = "not_dispatched"
 
 
 @dataclass(frozen=True)

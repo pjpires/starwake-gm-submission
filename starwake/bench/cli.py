@@ -132,8 +132,6 @@ def main(
             return 2
         stopped_run = json.loads(stopped.read_text(encoding="utf-8"))
         args.case, args.agent = stopped_run["case"], stopped_run["agent_version"]
-        if args.agent == "v3":
-            return cannot_resume(args.run_id, stopped_run, "v3 checkpoint reconciliation is unavailable")
         # Before anything is unpickled or looked up: a run from other code may not load at all.
         if provenance.code_revision(runner.REPO_ROOT) != stopped_run.get("code_revision") and not args.allow_dirty:
             print(
@@ -236,6 +234,11 @@ def main(
             store = memory_store(args.agent, memory, Path(scratch), checkpoint)
             before = store.snapshot() if store is not None else None
             state = Path(scratch) / "state.db" if args.agent == "v3" else None
+            if state is not None and stopped_run is not None:
+                saved = runs_dir / args.run_id / "state.db"
+                if not saved.is_file():
+                    return cannot_resume(args.run_id, stopped_run, f"its checkpoint {saved} is missing")
+                shutil.copyfile(saved, state)  # the stopped run's file stays as it was
             # A resumed run's limits equal the stopped run's, checked above.
             result = runner.run(
                 case,

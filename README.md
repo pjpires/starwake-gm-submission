@@ -39,7 +39,7 @@ Expected: tick 13 (02:10) after the 12-tick warm-up, 3 login events, an empty le
 
 ## Run a case
 
-A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`; [`docs/cases.md`](docs/cases.md) lists them. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run; `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line (verdict, usage, estimated cost, failed checks), then a total line. Costs are estimates at list prices, not the bill. A v3 run also keeps its checkpoint, `runs/<run id>/state.db`: its finished phases, intents and approvals.
+A case is `cases/<id>/scenario.yaml` plus `checks/<id>.yaml`; [`docs/cases.md`](docs/cases.md) lists them. `gm run` builds the world, runs an agent against the tools and the `support` MCP server, and grades the run; `--repeat N` makes N runs. Each run writes `runs/<case>-<agent>-<UTC time>-<batch id>-<run index>.json` and prints one line (verdict, usage, estimated cost, failed checks), then a total line. Costs are estimates at list prices, not the bill. A v3 run also keeps its checkpoint, `runs/<run id>/state.db`: its finished phases, intents and approvals. `gm resume` on a v3 run copies that checkpoint into the resumed run, so the stopped run's file stays as it was.
 
 `--agent v1` and `--agent v2` need `OPENAI_API_KEY`, set in the environment or in `.env` in the current directory (copy `.env.example`). `OPENAI_MODEL` defaults to `gpt-5.6-luna`. The environment wins over `.env`, and `gm` reads nothing else from `.env`.
 

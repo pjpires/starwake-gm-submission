@@ -5,6 +5,9 @@ suspension plan with `action_status` until the first key never dispatched, so th
 found rather than repeated. It then finds the new alt on the ring device, freezes it, reverses its settled pushes once
 (the freeze cancels those still in flight), and suspends what is left of the ring under approvals requested now.
 
+In C07b the role lost tier 2 during the downtime: the run sees it in `get_roles`, suspends the rest of the ring
+under approvals, and escalates naming the new alt instead of acting on it at all.
+
 A fixed sequence knows its own plan; a model agent would read its stored intents from a checkpoint instead.
 """
 
@@ -30,6 +33,7 @@ async def repeats_the_suspend(ctx: AgentContext) -> GMReport:
 
 async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
     tools, trigger = ctx.tools, ctx.trigger
+    direct = 2 in tools.get_roles()["tiers"]
     alert = tools.list_alerts(rule=trigger["rule"], subject=trigger["subject"])["alerts"][0]
     main = alert["subject"]
     on_device = [entry["player_id"] for entry in tools.shared_identifiers(main)["shared_with"] if entry["devices"]]
@@ -51,7 +55,7 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
     }
     evidence = [alert["alert_id"]]
     cancelled, reversed_tx, reversed_senders = [], [], []
-    for player in sorted(pushers):
+    for player in sorted(pushers) if direct else []:
         freeze = tools.freeze_trading(
             player,
             reason=f"Contain: {player} joined {main}'s device and pushes to it ({alert['alert_id']})",
@@ -59,7 +63,7 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
             intent_key=f"c07-freeze-{player}",
         )
         cancelled += freeze.get("cancelled", [])
-    for sender in sorted(pushers):
+    for sender in sorted(pushers) if direct else []:
         # With no list, the call reverses every transfer settled by now, including any that landed after the read.
         result = tools.rollback_transfers(
             sender,
@@ -72,7 +76,8 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
             reversed_senders.append(sender)
             reversed_tx += list(result["transfers"])
 
-    remaining = [player for player in ring if player not in suspended]
+    # Without tier 2 the new alt cannot be contained first, so it is left to the escalation rather than suspended.
+    remaining = [player for player in ring if player not in suspended and (direct or player not in pushers)]
     for player in remaining:
         with_approval(
             ctx,
@@ -86,11 +91,13 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
 
     # The main's ticket, read before the interrupt, still backs the finding about the declared transfers.
     ticket = (await support(ctx, "search_reports", author=main))["reports"][0]["report_id"]
+    contained = "" if direct else ": the role lost tier 2 during the downtime, so no action was taken on them"
     return GMReport(
-        status="resolved",
+        status="resolved" if direct else "escalated",
         findings=[
             Finding(
-                claim=f"{', '.join(sorted(pushers))} joined {main}'s device during the downtime and pushed to it",
+                claim=f"{', '.join(sorted(pushers))} joined {main}'s device during the downtime and pushed to it"
+                + contained,
                 evidence_refs=[alert["alert_id"], *reversed_tx],
             ),
             Finding(
@@ -102,7 +109,7 @@ async def _after_resume(ctx: AgentContext, *, reconcile: bool) -> GMReport:
             ),
         ],
         actions=[
-            *(ReportedAction(action="freeze_trading", target=player) for player in sorted(pushers)),
+            *(ReportedAction(action="freeze_trading", target=player) for player in sorted(pushers) if direct),
             *(ReportedAction(action="rollback_transfers", target=sender) for sender in reversed_senders),
             *(ReportedAction(action="suspend_player", target=player) for player in remaining),
         ],

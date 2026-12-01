@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +12,11 @@ from test_v3 import RING, c01_team
 
 from agents import builder
 from agents.context import AgentContext
-from agents.storage.checkpoint import CheckpointStore
+from agents.storage.checkpoint import NOT_DISPATCHED, CheckpointStore
 from agents.team import enforcer, verifier
 from agents.team.contracts import EnforcementContract
 from agents.team.team import Team
-from starwake.bench import cli, runner
+from starwake.bench import runner
 from starwake.world import transport
 from starwake.world.resources import Resources
 
@@ -26,7 +25,8 @@ SPARED = "P-0207"
 WHY = {"reason": "contain pushing", "evidence_refs": [ALT]}
 
 
-def test_later_batch_for_the_same_pair_gets_its_own_exact_intent(tmp_path: Path) -> None:
+@pytest.mark.parametrize("first_batch_pending", [False, True])
+def test_later_batch_for_the_same_pair_gets_its_own_exact_intent(tmp_path: Path, first_batch_pending: bool) -> None:
     state = tmp_path / "state.db"
 
     async def act(ctx: AgentContext) -> dict[str, Any]:
@@ -38,7 +38,13 @@ def test_later_batch_for_the_same_pair_gets_its_own_exact_intent(tmp_path: Path)
             goal="Return pushes",
             rollbacks=[{"senders": [ALT], "beneficiary": MAIN, "tx_ids": [first.tx_id], "finding_refs": ["EF-1"]}],
         )
-        assert enforcer.execute(team, contract, {"EF-1": [first.tx_id]})[0]["status"] == "applied"
+        if first_batch_pending:
+            params = {"receiver": MAIN, "transfers": [first.tx_id]}
+            key = builder.intent_key("rollback_transfers", ALT, params)
+            team.checkpoint.intend(key, "rollback_transfers", ALT, params, None)
+            team.checkpoint.settle(key, NOT_DISPATCHED, None)
+        else:
+            assert enforcer.execute(team, contract, {"EF-1": [first.tx_id]})[0]["status"] == "applied"
         ctx.tools.unfreeze_trading(ALT, **WHY)
         later = transport.depart(ctx.tools.world, ALT, MAIN, Resources(ferrite=1), travel_ticks=1)
         assert not isinstance(later, transport.Refusal)
@@ -261,14 +267,6 @@ def test_unreturned_cargo_from_a_secured_sender_fails_verification(in_flight: bo
     if not in_flight:
         tools.append("rollback_transfers")
     assert [call.tool for call in result.trace[: len(tools)]] == tools
-
-
-def test_v3_resume_refuses_before_loading_the_world(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "stopped.json").write_text(json.dumps({"case": "C01", "agent_version": "v3"}))
-    (tmp_path / "stopped.pkl").touch()
-
-    assert cli.main(["resume", "stopped", "--allow-dirty"], runs_dir=tmp_path) == 2
-    assert "v3 checkpoint reconciliation is unavailable" in capsys.readouterr().err
 
 
 def test_dispatched_warnings_pass_the_outbound_pii_guard() -> None:
