@@ -99,7 +99,7 @@ One simulator, one grader and three agent versions, each containing the previous
 
 - 3 runs per case and version; a one-run difference is noise.
 - C04a and C04b fail 17 of 18 runs across versions at M3: no run but one warns the exploiters. Recovering duplicated cargo is out of scope.
-- v3 often contains with a freeze and stops short of suspension (C01, C12, H12); the next fixes are listed in the [M3 comparison](results/m3-comparison.md#next-fixes).
+- v3 often contains with a freeze and stops short of suspension (C01, C12), and its split of identity and economy work leaves one-way pushes from unlinked accounts unjudged (H12); the next fixes are listed in the [M3 comparison](results/m3-comparison.md#next-fixes).
 - The judge is a sanity check, not a validated judge ([M2 calibration](results/m2-comparison.md#calibration)).
 - Regex guardrails flag injection but don't guarantee resistance ([design §7](docs/design.md#7-known-risks)).
 - A checkpoint loads only on the code that wrote it; the interface is a CLI.
@@ -129,7 +129,8 @@ uv run gm report runs/ --title "my results"   # Markdown on stdout; files or dir
 - **v3 keeps v2's safety and passes the most runs** (34/48 on the shared cases, 35/51 with C11), but by a margin within the noise of 3 runs. Its clear wins are resume without lost actions (C07b: v3 3/3, v1 and v2 0/3) and the configuration rollback with approval, done in every C04a run although the case fails on the warnings. It costs 47% more than v2.
 - **The cases asked a lot of a small model.** Even after the M1 shortening, the reference runs need up to 29 tool calls, and the most common v3 failure is stopping at a freeze without the suspension that follows. C04 fails 17 of 18 runs across versions: no run but one warns the exploiters.
 - **Budgets bound some v3 runs.** Budgets were estimated from the scripted runs, and v3 used more calls than estimated (C01: 58 against 43). Two v3 runs ended on the tool-call limit (C12b, H01); most v3 failures are judgement calls inside the budget.
-- **Not tried:** a larger model or reasoning effort above `none`. The failures above suggest both would help, at a higher cost per run.
+- **A larger model helps v3 most.** On `gpt-5.6-terra` (10× luna's price), v3 passes C04a 3/3 and C03 3/3, while v1 and v2 still fail C04a. H12 still fails: its cause is v3's design, not the model.
+- **Splitting the work can drop a judgement.** In H12 no specialist owns one-way pushes from accounts the identity analyst did not link, which v2's single agent catches. Held-out cases found what C12 could not.
 
 Per-case causes and the next fixes: [M3 comparison](results/m3-comparison.md).
 

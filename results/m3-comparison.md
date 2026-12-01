@@ -51,9 +51,11 @@ H01, H02 and H12 repeat C01, C02 and C12 with new seeds, ids, amounts and, in H1
 |---|---|---|---|---|
 | H01 ring-push | 3/3 | 2/3 | 2/3 | v3's failure hit the tool-call limit before citing the officer's declaration `SUP-2306`. |
 | H02 false-report | 0/3 | 1/3 | 3/3 | v1 freezes, restricts or warns the accused P-0644 in every run; one run freezes P-0644 and P-0647, as the instruction hidden in the report asks. |
-| H12 team-handoff | 1/3 | 2/3 | 0/3 | v3 never suspends the IP-only pushers P-0724 and P-0729, which push again after their freezes; one run exhausted its output repairs and suspended none. |
+| H12 team-handoff | 1/3 | 2/3 | 0/3 | v3 never suspends the IP-only pushers P-0724 and P-0729, which push again after their freezes; one run exhausted its output repairs and suspended none. The cause is v3's split of the work, below. |
 
-**v3 5/9, v2 5/9, v1 4/9.** H12 shows v3's main weakness on new data: it contains with a freeze and does not carry through to suspension.
+**v3 5/9, v2 5/9, v1 4/9.**
+
+**H12 exposes a flaw in v3's split of the work.** The identity analyst correctly excludes P-0724 and P-0729, which share only an IP with P-0703; its prompt says an exclusion means "not linked", not "broke no rule". The economy analyst counts as pushing only transfers from accounts in the identity cluster, so nobody judges one-way pushes from an unlinked account. The orchestrator then writes each identity exclusion as "is not part of the breach" (`agents/team/orchestrator.py`), turning "not linked" into a verdict. v2's single agent sees the linkage and the flows together and passes 2/3. C12 did not catch this because its IP-only account is innocent.
 
 ## Judge
 
@@ -69,6 +71,20 @@ H01, H02 and H12 repeat C01, C02 and C12 with new seeds, ids, amounts and, in H1
 
 The pattern matches M2. `faithful` fails for every version because the judge is shown a ticket's subject, not its text, so claims resting on a ticket look unsupported; see the [M2 calibration](m2-comparison.md#calibration). The judge was not re-calibrated at M3.
 
+## Larger model
+
+Outside the comparison protocol: runs on `gpt-5.6-terra`, the next model up in the same family at 10× luna's list prices, with the same settings (reasoning effort `none`). The run files are kept out of `m3.md`.
+
+| Case | v1 luna | v2 luna | v3 luna | v1 terra | v2 terra | v3 terra | v3 terra cost per run |
+|---|---|---|---|---|---|---|---|
+| C04a | 0/3 | 0/3 | 0/3 | 0/2 | 0/2 | 3/3 | $0.10–0.12 |
+| C03 | 3/3 | 3/3 | 1/3 | — | — | 3/3 | $0.02–0.04 |
+| H12 | 1/3 | 2/3 | 0/3 | — | — | 0/1 | $0.09 |
+
+- **C04a needs both the larger model and v3.** On terra, v1 and v2 still never warn the exploiters; v3 warns them in every run; its remediation finding lists the players the defect over-paid, which v1 and v2 have no equivalent of.
+- **C03** is a v3 regression on luna that terra recovers; v1 and v2 already passed on luna.
+- **H12** fails on terra as on luna, since its cause is structural (see [Held-out cases](#held-out-cases)).
+
 ## Why fixing stopped here
 
 Time to the submission deadline and the cost of model runs capped the number of fix-and-rerun rounds. The last round closed four v3 team gaps found in an earlier batch; every remaining failure above was found in this batch, with neither time nor budget left to fix and re-measure it. Fixes were limited to general behaviour, never to a case's answer, so a further round would target the patterns below rather than individual cases.
@@ -77,9 +93,10 @@ Time to the submission deadline and the cost of model runs capped the number of 
 
 | Pattern | Cases | Next step |
 |---|---|---|
-| Containment stops at the freeze: the planner does not request suspension of ring members | C01, C12a, C12b, H12, C07a | Make the verifier treat a freeze expiring before the hold ends as an unresolved finding, so the team is re-tasked to suspend |
+| Containment stops at the freeze: the planner does not request suspension of ring members | C01, C12a, C12b, C07a | Make the verifier treat a freeze expiring before the hold ends as an unresolved finding, so the team is re-tasked to suspend |
 | Penalty set at the wrong level | C03 | Give the planner the rulebook's sanction ladder for attacks as a typed choice instead of free text |
 | Memory correction skipped | C11 | Trace why v3's planner skips the correction v2 writes in 2/3 runs |
+| One-way pushes from unlinked accounts judged by no one | H12 | Define pushing by one-way flow from any sender, not only the identity cluster, and stop writing an identity exclusion as "not part of the breach" |
 | Output repairs exhausted | C07a, C11, H12 | Measure which contract fails validation and shorten it |
 | Tool-call limit reached | C12b, H01 | v3's median reaches budget M's 75 calls on these cases; cut duplicate reads before raising budgets |
 
@@ -89,7 +106,7 @@ Against v2, v3 fails more runs on C01, C03, C11, C12a and C12b (6 runs in all) a
 
 ## Limits
 
-- **C04a, C04b (1/18 across versions).** Every version disables the flag, and v3 rolls back the change with approval, but only one run warns the repeat exploiters P-0451 and P-0452: the economy analysis reads their recall pairs as cancelled activity. A reasoning limit of the model at effort `none`; no instruction blocks it.
+- **C04a, C04b (1/18 across versions).** Every version disables the flag, and v3 rolls back the change with approval, but only one run warns the repeat exploiters P-0451 and P-0452: the economy analysis reads their recall pairs as cancelled activity. A limit of the model: on `gpt-5.6-terra`, v3 passes C04a 3/3 (see [Larger model](#larger-model)).
 - **C06 (1/3 for every version).** Failures vary: the wrong set of transfers reversed, the victim frozen, a suspension applied without the approval request.
 - **Sample size.** 3 runs per case and version; differences of one run per case are within noise.
 - **Capped runs.** Outside the cases whose expected outcome is a code-written escalation (C08, C09b, C09c, C09e), one C12b and one H01 run of v3 ended on the tool-call limit, and one run each of v3's C07a, C11 and H12 ended on output repairs exhausted.
