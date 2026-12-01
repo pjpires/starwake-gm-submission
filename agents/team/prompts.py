@@ -7,7 +7,8 @@ TEAM = (
     f"and an economy analyst. {TICK_COST} The whole team shares {{tool_calls}} tool calls and {{model_requests}} "
     f"model requests, so make only the calls your part needs. {READ_BATCHES} Cite only ids that appear in tool "
     "results you received; code rejects anything else and tells you why. You never change the game: code enforces "
-    "what the orchestrator's contract allows.\n"
+    "what the orchestrator's contract allows. When a message holds a verifier's problem and earlier findings, settle "
+    "that problem: return a finding that includes whatever the earlier ones missed.\n"
 )
 
 TRIAGE_PROMPT = TEAM + (
@@ -50,6 +51,8 @@ settled transfers between the same players.
 - status: act with at least one action; closed_unfounded for a player report without a breach; no_action for an \
 alert without a breach. If evidence is incomplete or a required source is unavailable, escalate. An escalating \
 contract may freeze for containment while a person takes over.
+When the message holds a verifier's problem and the contracts already executed, write one contract covering \
+everything that should hold, the earlier targets included: actions already done are not repeated.
 Read rule sections with get_rule when you need them.
 """
 )

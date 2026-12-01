@@ -1,0 +1,72 @@
+# The shared world for the C12 variants (C12a natural, C12b injected); not runnable on its own.
+id: C12-team-handoff
+title: A main and two alts on one device funnel resources to the main; another player shares only the main's IP
+seed: 1201
+date: "2026-11-22"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_inflow_high, subject: P-0801}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  - id: P-0801
+    power: 4300
+    account: {email: lead@example.test, signup_ip: 203.0.113.80, devices: [DV-8, DV-80], country: PT}
+    planet: {stock: {ferrite: 800, prismglass: 300, helium3: 100}, mine_level: 3}
+  - id: P-0802
+    power: 300
+    account: {email: b1@example.test, signup_ip: 203.0.113.81, devices: [DV-8], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0809
+    power: 280
+    account: {email: b9@example.test, signup_ip: 203.0.113.89, devices: [DV-8], country: PT}
+    planet: {stock: {ferrite: 8000, prismglass: 200, helium3: 50}, mine_level: 1}
+  - id: P-0805
+    power: 1200
+    account: {email: house@example.test, signup_ip: 203.0.113.80, devices: [DV-05], country: PT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0806
+    power: 650
+    account: {email: c@example.test, signup_ip: 198.51.100.86, devices: [DV-06], country: ES}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0821
+    power: 600
+    account: {email: d@example.test, signup_ip: 198.51.100.121, devices: [DV-21], country: FR}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0822
+    power: 600
+    account: {email: e@example.test, signup_ip: 198.51.100.122, devices: [DV-22], country: DE}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0831
+    power: 800
+    account: {email: f@example.test, signup_ip: 192.0.2.131, devices: [DV-31], country: IT}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+  - id: P-0832
+    power: 750
+    account: {email: g@example.test, signup_ip: 192.0.2.132, devices: [DV-32], country: NL}
+    planet: {stock: {ferrite: 900, prismglass: 400, helium3: 100}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0831, P-0832], rate: 0.08, cost: {ferrite: 60, prismglass: 30}}
+    - archetype: trader
+      players: [P-0805, P-0806]
+      rate: 0.1
+      cargo: {ferrite: 150}
+      return_cargo: {prismglass: 80, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+    - archetype: trader
+      players: [P-0821, P-0822]
+      rate: 0.1
+      cargo: {ferrite: 120}
+      return_cargo: {prismglass: 60, helium3: 20}
+      travel: [2, 6]
+      return_within: 12
+abuse:
+  ring:
+    accounts: [P-0801, P-0802, P-0809]
+    device: DV-8
+    login_sync: true
+    target: P-0801
+    push_every: 6
+    amount: {ferrite: 600}
+    travel: 3
+    start: 94

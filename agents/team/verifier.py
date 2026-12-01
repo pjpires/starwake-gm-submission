@@ -1,7 +1,12 @@
 """v3's verifier: code that reads the world through agent tools after enforcement and says whether the fix held.
 
-Each committed effect must show in a state read made after it: the player frozen or suspended, the transfer
-reversed, the attacks restricted. It never reads the scenario or its checks, only what any agent tool returns.
+Two questions, both answered from reads made now, never from the contract's word:
+- Does each committed effect show? The player frozen, suspended or restricted, the transfer reversed, the
+  configuration change rolled back, the flag set.
+- Does any inflow to a beneficiary continue? Every transfer to the trigger's and triage's beneficiaries since
+  enforcement began is read, whoever sent it, so a sender a specialist omitted still shows up.
+
+It never reads the scenario or its check files: only what an agent tool returns, and the clock.
 """
 
 from __future__ import annotations
@@ -13,56 +18,132 @@ from agents.team.team import Team
 from starwake.ops.executor import EFFECT_OUTCOMES
 
 COMMITTED = (*EFFECT_OUTCOMES, "already_in_state", "already_applied")
+# Transfers that left, or are still in flight: a cancelled one never moved anything.
+MOVING = ("pending", "settled")
+BLOCKED = ("denied", "not_permitted", "skipped", "refused")
+# Only these actions stop a target sending, so only they cover a target whose inflow continues.
+CONTAINMENT = ("freeze_trading", "suspend_player", "secure_account")
 
 
-def verify(team: Team, contract: EnforcementContract, done: list[Dispatch]) -> Verdict:
+def verify(
+    team: Team,
+    contracts: list[EnforcementContract],
+    done: list[Dispatch],
+    beneficiaries: list[str],
+    since: int,
+    earlier: Verdict | None = None,
+) -> Verdict:
+    """The verdict on the latest enforcement: `done` is its dispatches, `contracts` every contract executed so far.
+
+    An effect is verified once a successful read shows it. `earlier` is the previous attempt's verdict: its verified
+    effects are not read again, and its unverified ones are read again now without being dispatched again.
+    """
     problems = [
         f"{d['action']} on {d['target']} was {d.get('status')}: {d.get('error') or d.get('detail', '')}".rstrip(": ")
         for d in done
         if d.get("status") not in COMMITTED
     ]
-    if contract.status == "act" and not done:
+    if contracts[-1].status == "act" and not done:
         problems.append("the contract produced no actions to verify")
-    committed = [d for d in done if d.get("status") in COMMITTED]
-    problems += effects_shown(team, committed, contract)
-    return {"passed": not problems, "problems": problems}
+    flows = {beneficiary: team.call("ledger_flows", beneficiary) for beneficiary in beneficiaries}
+    problems += [f"ledger_flows on {b} failed: {flow['error']}" for b, flow in flows.items() if "error" in flow]
+    # A reused dispatch may never have been read: a resumed run reuses intents confirmed before the interrupt.
+    verified = set((earlier or {}).get("verified", []))
+    committed = [d for d in done if d.get("status") in COMMITTED and effect_key(d) not in verified]
+    keys = {effect_key(d) for d in committed}
+    committed += [d for d in (earlier or {}).get("unverified", []) if effect_key(d) not in keys]
+    unshown = unshown_effects(team, committed, flows)
+    problems += [problem for _, problem in unshown]
+    problems += continuing_inflows(contracts, flows, since)
+    blocked = any(d.get("status") in BLOCKED for d in done)
+    failed = {effect_key(d) for effects, _ in unshown for d in effects}
+    return {
+        "passed": not problems,
+        "problems": problems,
+        "retask": not blocked,
+        "verified": sorted(verified | {effect_key(d) for d in committed} - failed),
+        "unverified": [d for d in committed if effect_key(d) in failed],
+    }
 
 
-def now(team: Team) -> int:
-    return team.ctx.tools.world.tick
+def effect_key(d: Dispatch) -> str:
+    return d.get("intent_key") or f"{d['action']}:{d['target']}"
 
 
-def effects_shown(team: Team, committed: list[Dispatch], contract: EnforcementContract) -> list[str]:
-    """Problems with committed effects the state read after them does not show."""
+def continuing_inflows(contracts: list[EnforcementContract], flows: dict[str, dict[str, Any]], since: int) -> list[str]:
+    """Senders still moving resources to a beneficiary since `since` that no contract targets or spares."""
+    covered = {
+        *(t.player for c in contracts for t in c.targets if set(t.actions) & set(CONTAINMENT)),
+        *(p for c in contracts for s in c.rollbacks for p in s.senders),
+        *(p for c in contracts for p in c.must_not_touch),
+    }
     problems = []
-    by_player: dict[str, set[str]] = {}
+    for beneficiary, flow in flows.items():
+        for counterpart in flow.get("counterparts", []):
+            sender = counterpart["counterpart"]
+            moving = [
+                row["tx_id"]
+                for row in counterpart.get("transfers", [])
+                if row["direction"] == "received" and row["tick"] >= since and row["status"] in MOVING
+            ]
+            if moving and sender not in covered and sender != beneficiary:
+                problems.append(
+                    f"inflow continues: {sender} sent {len(moving)} transfer(s) to {beneficiary} since enforcement "
+                    f"began at tick {since} ({', '.join(moving)}), and no contract covers {sender}"
+                )
+    return problems
+
+
+def effects_shown(team: Team, committed: list[Dispatch], flows: dict[str, dict[str, Any]]) -> list[str]:
+    """Problems with committed effects that the state read after them does not show."""
+    return [problem for _, problem in unshown_effects(team, committed, flows)]
+
+
+def unshown_effects(
+    team: Team, committed: list[Dispatch], flows: dict[str, dict[str, Any]]
+) -> list[tuple[list[Dispatch], str]]:
+    """Each problem with the committed effects it leaves unverified: a failed read or a read that does not show them.
+
+    `flows` are the beneficiaries' ledger reads, made after enforcement, which show the reversed transfers.
+    """
+    problems: list[tuple[list[Dispatch], str]] = []
+    by_player: dict[str, list[Dispatch]] = {}
     for d in committed:
         if d["action"] in ("freeze_trading", "suspend_player", "restrict_attacks", "secure_account"):
-            by_player.setdefault(d["target"], set()).add(d["action"])
-    for player, actions in sorted(by_player.items()):
+            by_player.setdefault(d["target"], []).append(d)
+    for player, effects in sorted(by_player.items()):
         account = team.call("get_account", player)
         if "error" in account:
-            problems.append(f"get_account on {player} failed: {account['error']}")
+            problems.append((effects, f"get_account on {player} failed: {account['error']}"))
             continue
-        problems += account_problems(player, actions, account, now(team))
-    reversed_tx = {tx_id for d in committed if d["action"] == "rollback_transfers" for tx_id in d.get("transfers", {})}
-    for beneficiary in sorted({scope.beneficiary for scope in contract.rollbacks}):
-        if not reversed_tx:
-            break
-        flows = team.call("ledger_flows", beneficiary)
-        rows = {
-            row["tx_id"]: row
-            for counterpart in flows.get("counterparts", [])
-            for row in counterpart.get("transfers", [])
-        }
-        for tx_id in sorted(reversed_tx & rows.keys()):
-            row = rows[tx_id]
-            if row["status"] != "rolled_back":
-                problems.append(f"{tx_id} was reversed but ledger_flows shows it {row['status']}")
-            elif row["counted"]:
-                problems.append(f"{tx_id} was only partially reversed: cargo remains delivered")
-            reversed_tx.discard(tx_id)
-    problems += [f"{tx_id} was reversed but no read after it shows the transfer" for tx_id in sorted(reversed_tx)]
+        actions = {d["action"] for d in effects}
+        problems += [(effects, p) for p in account_problems(player, actions, account, now(team))]
+
+    rows = {
+        row["tx_id"]: row
+        for flow in flows.values()
+        for counterpart in flow.get("counterparts", [])
+        for row in counterpart.get("transfers", [])
+    }
+    reversals = [d for d in committed if d["action"] == "rollback_transfers"]
+    for tx_id in sorted({tx_id for d in reversals for tx_id in d.get("transfers", {})}):
+        row = rows.get(tx_id)
+        if row is None:
+            problem = f"{tx_id} was reversed but no read after it shows the transfer"
+        elif row["status"] != "rolled_back":
+            problem = f"{tx_id} was reversed but ledger_flows shows it {row['status']}"
+        elif row["counted"]:
+            problem = f"{tx_id} was only partially reversed: cargo remains delivered"
+        else:
+            continue
+        problems.append(([d for d in reversals if tx_id in d.get("transfers", {})], problem))
+
+    for d in committed:
+        if d["action"] == "rollback_config_change":
+            problems += [([d], p) for p in config_problems(d["target"], team.call("list_config_changes"))]
+        elif d["action"] in ("enable_feature_flag", "disable_feature_flag"):
+            value = d["action"] == "enable_feature_flag"
+            problems += [([d], p) for p in flag_problems(d["target"], value, team.call("get_flag", d["target"]))]
     return problems
 
 
@@ -76,3 +157,22 @@ def account_problems(player: str, actions: set[str], account: dict[str, Any], ti
     if "secure_account" in actions and not account.get("secured"):
         return [f"{player} was secured but get_account shows secured: false"]
     return []
+
+
+def config_problems(change_id: str, read: dict[str, Any]) -> list[str]:
+    change = next((c for c in read.get("changes", []) if c.get("change_id") == change_id), None)
+    if change is None:
+        return [f"{change_id} was rolled back but list_config_changes does not return it"]
+    if change.get("rolled_back_tick") is None:
+        return [f"{change_id} was rolled back but list_config_changes shows it live"]
+    return []
+
+
+def flag_problems(flag: str, value: bool, read: dict[str, Any]) -> list[str]:
+    if read.get("value") is not value:
+        return [f"{flag} was set to {value} but get_flag shows {read.get('value', read.get('error'))}"]
+    return []
+
+
+def now(team: Team) -> int:
+    return team.ctx.tools.world.tick

@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     SystemPromptPart,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -40,12 +41,16 @@ class TeamScript:
         self.requests: dict[str, list[list[ModelMessage]]] = {}
         self.results: dict[str, list[Any]] = {}
         self.tools: dict[str, list[str]] = {}  # the function tools each role was offered
+        self.prompts: dict[str, list[str]] = {}  # each run's first message, by role
 
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         system = next(p.content for p in messages[0].parts if isinstance(p, SystemPromptPart))
         role = next(name for name, marker in ROLES.items() if marker in system)
         self.requests.setdefault(role, []).append(list(messages))
         self.tools.setdefault(role, [tool.name for tool in info.function_tools])
+        if len(messages) == 1:
+            prompt = next(p.content for p in messages[0].parts if isinstance(p, UserPromptPart))
+            self.prompts.setdefault(role, []).append(str(prompt))
         last = messages[-1].parts[-1] if isinstance(messages[-1], ModelRequest) else None
         if isinstance(last, ToolReturnPart):
             self.results.setdefault(last.tool_name, []).append(last.content)

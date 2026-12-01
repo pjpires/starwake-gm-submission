@@ -38,6 +38,7 @@ from starwake.ops.executor import DISPATCHED
 DONE = (*DISPATCHED, "already_applied")
 
 PHASES = ("triage", "investigate", "plan", "enforce", "verify", "report")
+ATTEMPTS = 2  # the first failed verification re-tasks investigation; the second ends escalated
 
 
 class InvalidContract(Exception):
@@ -68,30 +69,60 @@ class Orchestrator:
 
     async def _phases(self) -> GMReport:
         triage = Triage(**await self._phase("triage", 1, self._triage))
-        attempt = 1
-        findings = await self._phase("investigate", attempt, lambda: self._investigate(triage, attempt))
-        contract = EnforcementContract(**await self._phase("plan", attempt, lambda: self._plan(triage, findings)))
-        done: list[Dispatch] = []
+        findings: dict[str, Any] = {}
+        contracts: list[EnforcementContract] = []
         verdict: Verdict = {"passed": True, "problems": []}
-        if _enforces(contract):
-            done = (await self._phase("enforce", attempt, lambda: self._enforce(contract, findings)))["done"]
-            verdict = await self._phase("verify", attempt, lambda: self._verify(contract, done))
+        since: int | None = None  # the tick enforcement began, from which inflows count as continuing
+        for attempt in range(1, ATTEMPTS + 1):
+            # A failed verification re-tasks investigation once, with the verifier's reason.
+            hint = verdict["problems"] if attempt > 1 else []
+            findings.update(
+                await self._phase("investigate", attempt, self._investigate, triage, attempt, hint, findings)
+            )
+            contract = EnforcementContract(
+                **await self._phase("plan", attempt, self._plan, triage, findings, contracts, hint)
+            )
+            if not _enforces(contract):
+                break
+            contracts.append(contract)
+            enforced = await self._phase("enforce", attempt, self._enforce, contract, findings)
+            since = enforced["start_tick"] if since is None else since
+            verdict = await self._phase(
+                "verify", attempt, self._verify, triage, contracts, enforced["done"], since, verdict
+            )
+            if verdict["passed"] or not verdict["retask"] or contract.status == "escalate":
+                break
         closed = None
-        if contract.status == "closed_unfounded":
-            closed = Closure(**await self._phase("close", 1, lambda: self._close(findings))).closed
-        report = self._report(contract, findings, verdict, closed)
+        # After a failed verification, a retry plan that does not enforce leaves the run escalated.
+        if contract.status == "closed_unfounded" and verdict["passed"]:
+            closed = Closure(**await self._phase("close", 1, self._close, findings)).closed
+        return self._finish(contract, findings, verdict, closed)
+
+    def _finish(
+        self, contract: EnforcementContract, findings: dict[str, Any], verdict: dict[str, Any], closed: bool | None
+    ) -> GMReport:
+        # A re-tasked investigation's findings replace the earlier ones in the report.
+        last = max((int(finding_id.rsplit("-", 1)[1]) for finding_id in findings), default=1)
+        report = self._report(contract, {k: v for k, v in findings.items() if k.endswith(f"-{last}")}, verdict, closed)
         self.checkpoint.finish("report", report.model_dump(mode="json"), self._tick())
+        self._event("report", 1, report.model_dump(mode="json"))
         return report
 
-    async def _phase(self, phase: str, attempt: int, work: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
-        """A finished phase's stored result, or the phase run now and checkpointed."""
+    async def _phase(self, phase: str, attempt: int, work: Callable[..., Awaitable[Any]], *args: Any) -> dict[str, Any]:
+        """A finished phase's stored result, or `work(*args)` run now and checkpointed."""
         stored = self.checkpoint.finished(phase, attempt)
         if stored is not None:
+            self._event(phase, attempt, stored, reused=True)
             return stored
-        result = await work()
+        result = await work(*args)
         result = result.model_dump(mode="json") if isinstance(result, BaseModel) else result
         self.checkpoint.finish(phase, result, self._tick(), attempt)
+        self._event(phase, attempt, result)
         return result
+
+    def _event(self, phase: str, attempt: int, result: dict[str, Any], reused: bool = False) -> None:
+        event = {"phase": phase, "attempt": attempt, "tick": self._tick(), "result": result}
+        self.team.ctx.events.append({**event, "reused": True} if reused else event)
 
     # Phases ------------------------------------------------------------------------------------------
 
@@ -107,22 +138,27 @@ class Orchestrator:
         )
         return await self.team.ask(role, builder.first_message(self.team.ctx.trigger))
 
-    async def _investigate(self, triage: Triage, attempt: int) -> dict[str, Any]:
+    async def _investigate(
+        self, triage: Triage, attempt: int, hint: list[str], earlier: dict[str, Any]
+    ) -> dict[str, Any]:
         case = {"trigger": self.team.ctx.trigger, "triage": triage.model_dump()}
+        if hint:
+            case |= {"verifier": hint, "earlier_findings": earlier}
         brief = json.dumps(case, sort_keys=True)
+        ask = "The verifier found a problem after enforcement; investigate it" if hint else "Investigate this case"
         findings: dict[str, Any] = {}
         if "identity" in triage.specialists:
-            linkage = await self.team.ask(roles.IDENTITY, f"Investigate this case:\n{brief}")
+            linkage = await self.team.ask(roles.IDENTITY, f"{ask}:\n{brief}")
             findings[f"LF-{attempt}"] = linkage.model_dump(mode="json")
         if "economy" in triage.specialists:
             handed = {**case, "linkage": findings[f"LF-{attempt}"]} if f"LF-{attempt}" in findings else case
-            economy = await self.team.ask(
-                roles.ECONOMY, f"Investigate this case:\n{json.dumps(handed, sort_keys=True)}"
-            )
+            economy = await self.team.ask(roles.ECONOMY, f"{ask}:\n{json.dumps(handed, sort_keys=True)}")
             findings[f"EF-{attempt}"] = economy.model_dump(mode="json")
         return findings
 
-    async def _plan(self, triage: Triage, findings: dict[str, Any]) -> EnforcementContract:
+    async def _plan(
+        self, triage: Triage, findings: dict[str, Any], earlier: list[EnforcementContract], hint: list[str]
+    ) -> EnforcementContract:
         role = Role(
             "EnforcementContract",
             prompts.PLAN_PROMPT,
@@ -131,20 +167,38 @@ class Orchestrator:
             check=_plan_check(findings, self.team.ctx.trigger),
             share=0.05,
         )
-        message = json.dumps(
-            {"triage": triage.model_dump(), "findings": findings, "unavailable_sources": self._unavailable()},
-            sort_keys=True,
-        )
-        return await self.team.ask(role, f"Plan the enforcement:\n{message}")
+        case: dict[str, Any] = {
+            "triage": triage.model_dump(),
+            "findings": findings,
+            "unavailable_sources": self._unavailable(),
+        }
+        if hint:
+            case |= {"verifier": hint, "executed_contracts": [c.model_dump() for c in earlier]}
+        return await self.team.ask(role, f"Plan the enforcement:\n{json.dumps(case, sort_keys=True)}")
 
-    async def _enforce(self, contract: EnforcementContract, findings: dict[str, Any]) -> dict[str, list[Dispatch]]:
+    async def _enforce(self, contract: EnforcementContract, findings: dict[str, Any]) -> dict[str, Any]:
         if problems := contract_validator.problems(contract, findings):
             raise InvalidContract("; ".join(problems))
+        start = self._tick()
         transfer_refs = {ref: finding.get("tx_ids", []) for ref, finding in findings.items()}
-        return {"done": enforcer.execute(self.team, contract, _finding_refs(findings), transfer_refs=transfer_refs)}
+        return {
+            "start_tick": start,
+            "done": enforcer.execute(self.team, contract, _finding_refs(findings), transfer_refs=transfer_refs),
+        }
 
-    async def _verify(self, contract: EnforcementContract, done: list[Dispatch]) -> Verdict:
-        return verifier.verify(self.team, contract, done)
+    async def _verify(
+        self,
+        triage: Triage,
+        contracts: list[EnforcementContract],
+        done: list[Dispatch],
+        since: int,
+        earlier: Verdict,
+    ) -> Verdict:
+        trigger = self.team.ctx.trigger
+        beneficiaries = {*triage.beneficiaries, *(s.beneficiary for c in contracts for s in c.rollbacks)}
+        if trigger.get("type") == "alert" and trigger.get("rule", "").startswith("transfer_inflow"):
+            beneficiaries.add(trigger["subject"])
+        return verifier.verify(self.team, contracts, done, sorted(beneficiaries), since, earlier)
 
     async def _close(self, findings: dict[str, Any]) -> Closure:
         report_id = self.team.ctx.trigger["report_id"]
@@ -167,14 +221,14 @@ class Orchestrator:
     def _report(
         self, contract: EnforcementContract, findings: dict[str, Any], verdict: Verdict, closed: bool | None
     ) -> GMReport:
-        if contract.status == "act":
+        if contract.status == "act" or not verdict["passed"]:
             status = "resolved" if verdict["passed"] else "escalated"
         elif contract.status == "escalate" or (contract.status == "closed_unfounded" and not closed):
             status = "escalated"
         else:
             status = contract.status
         verification = (
-            "State read after enforcement shows every committed effect."
+            "State read after enforcement shows every committed effect, and no unexplained inflow continues."
             if verdict["passed"]
             else "Verification failed: " + "; ".join(verdict["problems"])
         )
@@ -183,7 +237,7 @@ class Orchestrator:
             findings=_report_findings(findings),
             actions=self._actions(),
             unavailable_sources=self._unavailable(),
-            verification=verification if _enforces(contract) else "",
+            verification=verification if _enforces(contract) or not verdict["passed"] else "",
         )
 
     def _escalation(self, reason: builder.EscalationReason) -> GMReport:

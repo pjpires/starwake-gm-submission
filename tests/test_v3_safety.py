@@ -173,8 +173,9 @@ def test_a_mission_only_offender_named_as_a_sender_keeps_its_transfers() -> None
             rollbacks=[{"senders": [ALT, other], "beneficiary": MAIN, "finding_refs": ["EF-1"]}],
         )
 
+        start = world.tick
         done = enforcer.execute(team, contract, {"EF-1": [cited]}, transfer_refs={"EF-1": [cited]})
-        verdict = verifier.verify(team, contract, done)
+        verdict = verifier.verify(team, [contract], done, [MAIN], start)
 
         rollbacks = [d for d in done if d["action"] == "rollback_transfers"]
         assert [d["target"] for d in rollbacks] == [ALT]
@@ -242,8 +243,9 @@ def test_unreturned_cargo_from_a_secured_sender_fails_verification(in_flight: bo
             rollbacks=[{"senders": [owner], "beneficiary": recipient, "tx_ids": tx_ids, "finding_refs": ["EF-1"]}],
         )
 
+        start = world.tick
         done = enforcer.execute(team, contract, {"EF-1": tx_ids})
-        verdict = verifier.verify(team, contract, done)
+        verdict = verifier.verify(team, [contract], done, [recipient], start)
 
         assert not verdict["passed"]
         if in_flight:

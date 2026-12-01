@@ -41,6 +41,8 @@ class AgentContext:
     memory_store: MemoryStore | None = None
     # v3's checkpoint file, `runs/<id>/state.db`; None keeps it in memory, so an interrupted run cannot resume.
     checkpoint: Path | None = None
+    # v3's phase results as they finish, in order: {phase, attempt, tick, result}; the run file keeps them.
+    events: list[dict[str, Any]] = field(default_factory=list)
 
 
 Agent = Callable[[AgentContext], Awaitable[Any]]

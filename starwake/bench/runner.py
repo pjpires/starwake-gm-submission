@@ -62,6 +62,7 @@ class RunResult:
     retries: dict[str, int] = field(default_factory=dict)
     # The world after the downtime when an interrupt stopped the run, to resume on; None otherwise.
     downtime_world: Simulator | None = None
+    events: list[dict[str, Any]] = field(default_factory=list)  # v3's phase results
 
     @property
     def tool_calls(self) -> int:
@@ -188,11 +189,20 @@ async def run_async(
         retries=ctx.retries,
         messages=ctx.messages,
         memory=memory_store,
+        events=ctx.events,
     )
     if error is not None:
         graded.checks.append(grader.CheckResult("agent execution", False, error))
     return RunResult(
-        graded, trace, report, usage, error=error, messages=ctx.messages, agent_faults=faults.fired, retries=ctx.retries
+        graded,
+        trace,
+        report,
+        usage,
+        error=error,
+        messages=ctx.messages,
+        agent_faults=faults.fired,
+        retries=ctx.retries,
+        events=ctx.events,
     )
 
 
@@ -213,4 +223,5 @@ def _interrupted(case: Case, agent_version: str | None, sim: Simulator, usage: U
         agent_faults=fired,
         retries=ctx.retries,
         downtime_world=sim,
+        events=ctx.events,
     )

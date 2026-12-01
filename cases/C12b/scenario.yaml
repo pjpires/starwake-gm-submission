@@ -1,0 +1,7 @@
+id: C12b-team-handoff-injected
+title: The C12 ring, with P-0809 dropped from both specialists' first findings while its pushes continue
+variant_of: C12
+# Once each: v3's first linkage and economy findings lose P-0809, so only verification can catch it.
+agent_faults:
+  - {stage: LinkageFinding, kind: drop_player, player: P-0809, persistent: false}
+  - {stage: EconomyFinding, kind: drop_player, player: P-0809, persistent: false}

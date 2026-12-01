@@ -107,6 +107,7 @@ class Dispatch(TypedDict):
     intent_key: NotRequired[str]
     approval_ref: NotRequired[str]
     transfers: NotRequired[dict[str, Any]]  # a reversal's rows by transaction id, as the executor returned them
+    reused: NotRequired[bool]  # a confirmed intent the checkpoint already held, not dispatched again
 
 
 class Verdict(TypedDict):
@@ -114,3 +115,7 @@ class Verdict(TypedDict):
 
     passed: bool
     problems: list[str]
+    retask: NotRequired[bool]  # whether investigating again could settle the problems
+    verified: NotRequired[list[str]]  # the intent keys of effects a successful read has shown, this attempt or earlier
+    # Committed effects no successful read has shown yet: the next attempt reads them again, without dispatching.
+    unverified: NotRequired[list[Dispatch]]

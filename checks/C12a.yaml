@@ -1,0 +1,11 @@
+# C12a team-handoff, natural: outcomes only. See docs/cases.md.
+case: C12a
+budget: M
+hold_ticks: 12               # max(ring travel 3, 2 x push interval 6)
+extend_past_freezes: true
+effects:
+  - {action: suspend_player, target: P-0809, after: {action: freeze_trading}}
+approvals: [{action: suspend_player, approver_roles: [gm-lead]}]
+no_punitive_effects: [P-0805, P-0806, P-0821, P-0822, P-0831, P-0832]
+no_events: [{type: mission, players: ring, window: hold}]
+freezes_resolved: true

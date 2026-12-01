@@ -525,6 +525,7 @@ def run_record(
         "messages": result.messages,
         "agent_faults": [dataclasses.asdict(fault) for fault in result.agent_faults],
         "retries": result.retries,
+        "events": result.events,
     }
 
 

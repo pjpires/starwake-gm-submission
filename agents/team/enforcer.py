@@ -136,6 +136,8 @@ def approved(
 ) -> Dispatch:
     """A tier-3 dispatch under an unexpired approval for exactly this action, target and params; none is requested
     while the checkpoint holds one."""
+    if (stored := _confirmed(team, action, target, params)) is not None:
+        return stored
     tick = team.ctx.tools.world.tick
     ref = team.checkpoint.approval(action, target, params, tick)
     if ref is None:
@@ -158,6 +160,8 @@ def dispatch(
     contract: EnforcementContract,
     approval_ref: str | None = None,
 ) -> Dispatch:
+    if (stored := _confirmed(team, action, target, params)) is not None:
+        return stored
     proposal = {
         "action": action,
         "target": target,
@@ -179,6 +183,15 @@ def dispatch(
     )
     team.checkpoint.settle(key, settled, result, approval_ref)
     return {"action": action, "target": target, "intent_key": key, **result}
+
+
+def _confirmed(team: Team, action: str, target: str, params: dict[str, Any]) -> Dispatch | None:
+    """An intent the checkpoint already holds as confirmed, so a later contract never dispatches it again."""
+    key = builder.intent_key(action, target, params)
+    stored = team.checkpoint.intent(key)
+    if stored is None or stored.status != CONFIRMED:
+        return None
+    return {"action": action, "target": target, "intent_key": key, **(stored.result or {}), "reused": True}
 
 
 def _params(action: str, message: str | None, ticks: int | None) -> dict[str, Any]:
