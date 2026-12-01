@@ -1,11 +1,13 @@
 """The contract validator: what the enforcer may execute, checked in code against the findings it rests on.
 
 A target, or a rollback's sender, must be named by a finding the contract cites, and never be on `must_not_touch` or
-excluded by any finding.
+excluded by any finding. A victim a finding names may only be secured, and may be a rollback's sender once secured:
+the rulebook's hijacked owner.
 A system action must act on the flag or change a remediation finding names; rolling back an unrelated change is a
 violation, and so is a rollback citing another parameter than the one the change set. A flag is re-enabled only in a
 contract that also rolls back the change its remediation finding names. A frozen target must also be
-suspended, since a freeze contains and never sanctions.
+suspended, since a freeze contains and never sanctions, unless the contract escalates: then it may only freeze, to
+contain while a person takes over. An attack restriction runs at least the rulebook's 24 ticks.
 """
 
 from __future__ import annotations
@@ -53,6 +55,8 @@ def problems(contract: EnforcementContract, findings: dict[str, Any]) -> list[st
             if target.actions != ["freeze_trading"]:
                 found.append(f"target {target.player}: an escalating contract only freezes, to contain")
             continue
+        if (target.restrict_ticks or 24) < 24:
+            found.append(f"target {target.player}: restrict_attacks runs at least 24 ticks")
         if "freeze_trading" in target.actions and "suspend_player" not in target.actions:
             found.append(f"target {target.player} is frozen but not suspended: use escalation for containment only")
     for scope in contract.rollbacks:

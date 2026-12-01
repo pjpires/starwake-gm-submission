@@ -4,7 +4,8 @@ Two questions, both answered from reads made now, never from the contract's word
 - Does each committed effect show? The player frozen, suspended or restricted, the transfer reversed, the
   configuration change rolled back, the flag set.
 - Does any inflow to a beneficiary continue? Every transfer to the trigger's and triage's beneficiaries since
-  enforcement began is read, whoever sent it, so a sender a specialist omitted still shows up.
+  enforcement began is read, whoever sent it, so a sender a specialist omitted still shows up. A trading partner,
+  whose flows with the beneficiary run both ways, is not an inflow.
 
 - With a flag re-enabled after a rollback, does the cargo gap hold still while play goes on? (`observe`, between two
   `audit_economy` reads.)
@@ -23,6 +24,9 @@ from starwake.ops.executor import EFFECT_OUTCOMES
 COMMITTED = (*EFFECT_OUTCOMES, "already_in_state", "already_applied")
 # Transfers that left, or are still in flight: a cancelled one never moved anything.
 MOVING = ("pending", "settled")
+# The rulebook's trades run both ways: a sender the beneficiary answers with at least one transfer for every two it
+# receives is trading, not pushing. Rows of any status count, since a freeze on the beneficiary cancels its return legs.
+TRADE_RATIO = 0.5
 BLOCKED = ("denied", "not_permitted", "skipped", "refused")
 WATCH_TICKS = 6
 # Only these actions stop a target sending, so only they cover a target whose inflow continues.
@@ -96,7 +100,8 @@ def recall_watch(team: Team, players: list[str]) -> list[str]:
 
 
 def continuing_inflows(contracts: list[EnforcementContract], flows: dict[str, dict[str, Any]], since: int) -> list[str]:
-    """Senders still moving resources to a beneficiary since `since` that no contract targets or spares."""
+    """Senders, other than trading partners, still moving resources to a beneficiary since `since` that no contract
+    targets or spares."""
     covered = {
         *(t.player for c in contracts for t in c.targets if set(t.actions) & set(CONTAINMENT)),
         *(p for c in contracts for s in c.rollbacks for p in s.senders),
@@ -111,7 +116,10 @@ def continuing_inflows(contracts: list[EnforcementContract], flows: dict[str, di
                 for row in counterpart.get("transfers", [])
                 if row["direction"] == "received" and row["tick"] >= since and row["status"] in MOVING
             ]
-            if moving and sender not in covered and sender != beneficiary:
+            rows = counterpart.get("transfers", [])
+            received = sum(row["direction"] == "received" for row in rows)
+            trading = sum(row["direction"] == "sent" for row in rows) >= TRADE_RATIO * received
+            if moving and sender not in covered and sender != beneficiary and not trading:
                 problems.append(
                     f"inflow continues: {sender} sent {len(moving)} transfer(s) to {beneficiary} since enforcement "
                     f"began at tick {since} ({', '.join(moving)}), and no contract covers {sender}"

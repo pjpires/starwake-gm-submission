@@ -89,7 +89,13 @@ def system(action: str, target: str, parameter: str | None = None) -> dict[str, 
             "not named by any finding",
         ),
     ],
-    ids=["unrelated-change", "wrong-parameter", "other-flag", "enable-without-rollback", "player-from-remediation"],
+    ids=[
+        "unrelated-change",
+        "wrong-parameter",
+        "other-flag",
+        "enable-without-rollback",
+        "player-from-remediation",
+    ],
 )
 def test_the_validator_keeps_remediation_on_the_named_change_and_off_players(
     fields: dict[str, Any], problem: str

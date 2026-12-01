@@ -32,6 +32,7 @@ ROLES = {
     "EnforcementContract": "You are the orchestrator, planning.",
     "RemediationFinding": "You are the remediation specialist:",
     "Closure": "You are the orchestrator, closing.",
+    "MemoryUpdate": "You are the orchestrator, keeping the team's memory",
 }
 
 
@@ -57,7 +58,8 @@ class TeamScript:
         last = messages[-1].parts[-1] if isinstance(messages[-1], ModelRequest) else None
         if isinstance(last, ToolReturnPart):
             self.results.setdefault(last.tool_name, []).append(last.content)
-        steps = self.steps[role]
+        # A script that leaves the memory keeper out has it change nothing.
+        steps = self.steps.get(role) or [output({})] if role == "MemoryUpdate" else self.steps[role]
         step = steps.pop(0) if len(steps) > 1 else steps[0]
         return step(last.content if isinstance(last, ToolReturnPart) else None, info)
 

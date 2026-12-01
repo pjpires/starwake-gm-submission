@@ -1,9 +1,10 @@
 """v3's enforcer: deterministic code, no model. It executes a validated contract through the executor.
 
-Order: disable flags, contain players, reverse, then the other direct actions and approved player actions.
-Configuration rollback precedes re-enabling flags. Each dispatch
-is written to the checkpoint as an intent before its executor call and settled after it. An intent already confirmed
-is never dispatched again; one stored but never dispatched goes out with its stored params.
+Order: disable flags to contain a defect, contain players (freeze, or secure a hijacked owner), reverse, then the
+other direct actions, then tier-3 actions on players under approvals it requests, then roll back configuration
+changes, and only once every rollback holds, enable flags again. Each dispatch is written to the checkpoint as an
+intent before its executor call and settled after it. An intent already confirmed is never dispatched again; one
+stored but never dispatched goes out with its stored params.
 
 A player needing a tier the role no longer holds, in any of its contract entries, is left alone entirely rather than
 half-enforced, and so is a rollback when tier 2 is gone; each is reported `not_permitted` for the verifier.
@@ -19,7 +20,7 @@ from agents.team.contracts import Dispatch, EnforcementContract, RollbackScope
 from agents.team.team import Team
 from starwake.ops.executor import ACTIONS, DISPATCHED
 
-# The executor requires the sender contained before reversing a transfer.
+# A reversal needs its sender contained first: frozen, or secured when it is a hijacked account's owner.
 CONTAIN = ("freeze_trading", "secure_account")
 DIRECT_ORDER = (*CONTAIN, "warn_player", "restrict_attacks")
 COMMITTED = (*DISPATCHED, "already_applied")

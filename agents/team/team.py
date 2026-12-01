@@ -31,9 +31,12 @@ class Team:
     received: set[str] = field(default_factory=set)
     sources: dict[str, set[str]] = field(default_factory=dict)
     pseudonymiser: pii.Pseudonymiser = field(default_factory=pii.Pseudonymiser)
+    # Unverified notes any role recalled, id -> content: the memory keeper must check each.
+    unverified: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.received |= set(self.checkpoint.get("received") or [])
+        self.unverified |= self.checkpoint.get("unverified") or {}
 
     @property
     def tiers(self) -> list[int]:
@@ -50,7 +53,7 @@ class Team:
         return max(1, int(self.ctx.limits.tool_calls * role.share))
 
     async def ask[OutputT: BaseModel](self, role: Role[OutputT], message: str) -> OutputT:
-        """Run one model role over its read-only tools; the ids it receives become the team's."""
+        """Run one model role over its tools; the ids it receives become the team's."""
         ctx = self.ctx
         # Ids received in earlier runs count as received before this run's first step.
         deps = GMDeps(
@@ -67,12 +70,19 @@ class Team:
         message += f"\n\nYou may make at most {allowance} tool calls for this part; then answer with what you have."
         if ctx.memory_store is not None:
             deps.memory_policy = MemoryPolicy(ctx.memory_store, ctx.tools.sim.clock)
+        if role.writes and "correct_memory" in role.writes:
+            deps.unverified = dict(self.unverified)
+            # Recalled by another role before this run's first step, so the keeper may correct them.
+            deps.recalled = dict.fromkeys(self.unverified, 0) | deps.recalled
         try:
             return await builder.run_agent(
                 self.model, self.settings, ctx, deps, message, layers=True, role=role, pseudonymiser=self.pseudonymiser
             )
         finally:
             self._keep(deps.received, deps.sources)
+            if deps.unverified.keys() - self.unverified.keys():
+                self.unverified = {**deps.unverified, **self.unverified}
+                self.checkpoint.put("unverified", self.unverified)
 
     def call(self, tool: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """A tool call made by code, charged to the run's tool-call limit like a model's."""

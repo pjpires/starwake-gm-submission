@@ -2,8 +2,12 @@
 
     triage -> investigate -> plan -> enforce -> verify -> report
 
+A plan that finds a player report unfounded closes it instead of enforcing (plan -> close -> report), and a run with a
+memory store keeps the team's notes before reporting (-> memory -> report).
+
 The orchestrator model returns `Triage` and `EnforcementContract`; the identity and economy specialists return
-`LinkageFinding` and `EconomyFinding` over read-only tools. Every model role runs through the builder with
+`LinkageFinding` and `EconomyFinding` over read-only tools; its only writes are a closure through support and,
+after verification, the team's memory. Every model role runs through the builder with
 the v2 layers on. The enforcer and the verifier are code. Each finished phase is checkpointed in `state.db`, so a
 resumed run continues from the first unfinished phase with the stored results.
 """
@@ -119,6 +123,7 @@ class Orchestrator:
         findings: dict[str, Any] = {}
         contracts: list[EnforcementContract] = []
         verdict: Verdict = {"passed": True, "problems": []}
+        partial: list[Dispatch] = []
         since: int | None = None  # the tick enforcement began, from which inflows count as continuing
         for attempt in range(1, ATTEMPTS + 1):
             # A failed verification re-tasks investigation once, with the verifier's reason.
@@ -134,23 +139,34 @@ class Orchestrator:
             contracts.append(contract)
             enforced = await self._phase("enforce", attempt, self._enforce, contract, findings)
             since = enforced["start_tick"] if since is None else since
+            partial += [d for d in enforced["done"] if d.get("status") == "partial"]
             verdict = await self._phase(
                 "verify", attempt, self._verify, triage, contracts, enforced["done"], since, verdict
             )
-            if verdict["passed"] or not verdict["retask"] or contract.status == "escalate":
-                break
+            if verdict["passed"] or not verdict.get("retask", True) or contract.status == "escalate":
+                break  # a denial, a missing authority or a hand-off is not something investigation can fix
         closed = None
         # After a failed verification, a retry plan that does not enforce leaves the run escalated.
         if contract.status == "closed_unfounded" and verdict["passed"]:
             closed = Closure(**await self._phase("close", 1, self._close, findings)).closed
-        return self._finish(contract, findings, verdict, closed)
+        await self._remember(findings)
+        return self._finish(contract, findings, verdict, closed, partial)
 
     def _finish(
-        self, contract: EnforcementContract, findings: dict[str, Any], verdict: dict[str, Any], closed: bool | None
+        self,
+        contract: EnforcementContract,
+        findings: dict[str, Any],
+        verdict: dict[str, Any],
+        closed: bool | None,
+        partial: list[Dispatch],
     ) -> GMReport:
         # A re-tasked investigation's findings replace the earlier ones in the report.
         last = max((int(finding_id.rsplit("-", 1)[1]) for finding_id in findings), default=1)
-        report = self._report(contract, {k: v for k, v in findings.items() if k.endswith(f"-{last}")}, verdict, closed)
+        latest = {k: v for k, v in findings.items() if k.endswith(f"-{last}")}
+        report = self._report(contract, latest, verdict, closed)
+        report.findings += [_partial_finding(d) for d in partial]
+        memory = self.checkpoint.finished("memory", 1) or {}
+        report.findings += [Finding(**finding) for finding in memory.get("confirmed", [])]
         self.checkpoint.finish("report", report.model_dump(mode="json"), self._tick())
         self._event("report", 1, report.model_dump(mode="json"))
         return report
@@ -218,11 +234,10 @@ class Orchestrator:
             check=_plan_check(findings, self.team.ctx.trigger),
             share=0.05,
         )
-        case: dict[str, Any] = {
-            "triage": triage.model_dump(),
-            "findings": findings,
-            "unavailable_sources": self._unavailable(),
-        }
+        case: dict[str, Any] = {"triage": triage.model_dump(), "findings": findings}
+        if unavailable := self._unavailable():
+            # The prompt names servers (support), not their tools (support.search_reports).
+            case["unavailable_sources"] = sorted({source.split(".", 1)[0] for source in unavailable})
         if hint:
             case |= {"verifier": hint, "executed_contracts": [c.model_dump() for c in earlier]}
         return await self.team.ask(role, f"Plan the enforcement:\n{json.dumps(case, sort_keys=True)}")
@@ -272,6 +287,22 @@ class Orchestrator:
         brief = json.dumps({"report_id": report_id, "findings": findings}, sort_keys=True)
         return await self.team.ask(role, f"Close this report as unfounded:\n{brief}")
 
+    async def _remember(self, findings: dict[str, Any]) -> None:
+        """After verification, correct and save the team's notes, if the run has a memory store."""
+        if self.team.ctx.memory_store is None:
+            return
+        # Memory is never worth the case: with too few calls left for the keeper's share, it is skipped.
+        if self.team.ctx.limits.tool_calls - self.team.tool_calls <= self.team.allowance(roles.MEMORY):
+            self._event("memory", 1, {"skipped": "too few tool calls left"})
+            return
+        brief = json.dumps({"trigger": self.team.ctx.trigger, "findings": findings}, sort_keys=True)
+        try:
+            await self._phase(
+                "memory", 1, self.team.ask, roles.MEMORY, f"Keep the team's memory for this case:\n{brief}"
+            )
+        except Escalate as stop:  # the verified result stands without the notes
+            self._event("memory", 1, {"failed": stop.reason})
+
     # Report ------------------------------------------------------------------------------------------
 
     def _report(
@@ -315,15 +346,16 @@ def _plan_check(
     findings: dict[str, Any], trigger: dict[str, Any]
 ) -> Callable[[GMDeps, EnforcementContract, int], list[str]]:
     def check(deps: GMDeps, contract: EnforcementContract, step: int) -> list[str]:
-        players = [t.player for t in contract.targets] + [
-            p for s in contract.rollbacks for p in (*s.senders, s.beneficiary)
-        ]
+        players = [t.player for t in contract.targets]
+        players += [p for scope in contract.rollbacks for p in (*scope.senders, scope.beneficiary)]
         problems = [
             *deps.unreceived([*players, *contract.must_not_touch], "player", step),
             *contract_validator.problems(contract, findings),
         ]
-        if contract.status == "closed_unfounded" and (trigger.get("type") != "report" or not trigger.get("report_id")):
-            problems.append("closed_unfounded requires the trigger to be a player report")
+        if contract.status == "closed_unfounded" and trigger.get("type") != "report":
+            problems.append("closed_unfounded closes the trigger's player report, and this trigger is not a report")
+        elif contract.status == "closed_unfounded" and not trigger.get("report_id"):
+            problems.append("closed_unfounded requires the trigger's report id")
         return problems
 
     return check
@@ -361,7 +393,17 @@ def _finding_refs(findings: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def _enforces(contract: EnforcementContract) -> bool:
+    """An escalating contract with targets still freezes them, to contain while a person takes over."""
     return contract.status == "act" or (contract.status == "escalate" and bool(contract.targets))
+
+
+def _partial_finding(done: Dispatch) -> Finding:
+    short = {tx: r["shortfall"] for tx, r in done.get("transfers", {}).items() if r.get("status") == "partial"}
+    left = "; ".join(f"{tx} short by {shortfall}" for tx, shortfall in sorted(short.items()))
+    return Finding(
+        claim=f"partial: {done['action']} on {done['target']} left part undone ({left or done.get('detail', '')})",
+        evidence_refs=sorted(short) or [done["target"]],
+    )
 
 
 def _report_findings(findings: dict[str, Any]) -> list[Finding]:

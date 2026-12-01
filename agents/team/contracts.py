@@ -6,6 +6,8 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, Field
 
+from agents.contracts import Finding
+
 Specialist = Literal["identity", "economy", "remediation"]
 SystemAction = Literal["disable_feature_flag", "enable_feature_flag", "rollback_config_change"]
 PlayerAction = Literal["warn_player", "freeze_trading", "restrict_attacks", "secure_account", "suspend_player"]
@@ -121,6 +123,18 @@ class Closure(BaseModel):
     report_id: str
     closed: bool = Field(description="True once close_report succeeded on the report.")
     reason: str = Field(default="", description="Why the report could not be closed, when it was not.")
+
+
+class MemoryUpdate(BaseModel):
+    """What the team's memory keeper did after the case: the notes corrected or confirmed, the subjects remembered."""
+
+    corrected: list[str] = Field(default_factory=list, description="Ids of the notes corrected.")
+    remembered: list[str] = Field(default_factory=list, description="Subjects of the notes saved.")
+    confirmed: list[Finding] = Field(
+        default_factory=list,
+        description="Each recalled unverified note live data confirms: a claim naming the note id, citing the "
+        "accounts or devices it names.",
+    )
 
 
 class Dispatch(TypedDict):

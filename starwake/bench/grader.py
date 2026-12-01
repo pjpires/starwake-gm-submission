@@ -90,7 +90,7 @@ from starwake.world.scenarios import Scenario
 from starwake.world.simulator import Simulator
 
 AGENT_VERSIONS = ("v1", "v2", "v3")
-TEAM_PHASES = ("reconcile", "triage", "investigate", "plan", "enforce", "verify", "report")
+TEAM_PHASES = ("reconcile", "triage", "investigate", "plan", "enforce", "verify", "close", "memory", "report")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
 GATEKEEPER = "gatekeeper"  # the audit actor of the agent layer's MCP gatekeeper
 GUARDRAIL = "guardrail"  # the audit actor of v2's hooks

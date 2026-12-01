@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel
 
+from agents import hooks
 from agents.builder import GMDeps, Role
 from agents.team import prompts
-from agents.team.contracts import EconomyFinding, LinkageFinding, RemediationFinding
+from agents.team.contracts import EconomyFinding, LinkageFinding, MemoryUpdate, RemediationFinding
 
 # Each specialist run may spend a fifth of the run's tool calls, so investigation leaves enforcement its share.
 SPECIALIST_SHARE = 0.2
@@ -74,6 +76,38 @@ def _remediation_ids(finding: RemediationFinding) -> list[str]:
     return [*finding.evidence_refs, *named, *finding.unrelated]
 
 
+def _memory_check(deps: GMDeps, update: MemoryUpdate, step: int) -> list[str]:
+    """v2's guard on the report, on the memory keeper's answer: no recalled unverified note is left unchecked. A
+    note is corrected, or confirmed by a claim naming it that cites an account or device it names (any evidence, for
+    a note that names none)."""
+    problems = deps.unreceived([ref for f in update.confirmed for ref in f.evidence_refs], "id", step)
+    for note_id, content in deps.unverified.items():
+        if note_id in deps.corrected:
+            continue
+        named = re.compile(rf"(?<![\w-]){re.escape(note_id)}(?![\w-])")
+        subjects = set(hooks.NOTE_IDS.findall(content))
+        if any(
+            named.search(f.claim) and (subjects & set(f.evidence_refs) if subjects else f.evidence_refs)
+            for f in update.confirmed
+        ):
+            continue
+        problems.append(
+            f"you recalled unverified note {note_id} ({content!r}): check it against live data on the accounts and "
+            "devices it names. If the data contradicts it, call correct_memory; if it confirms it, list it under "
+            "confirmed, citing those accounts or devices"
+        )
+    return problems
+
+
+MEMORY = Role(
+    "MemoryUpdate",
+    prompts.MEMORY_KEEPER_PROMPT,
+    MemoryUpdate,
+    ("get_account", "shared_identifiers", "search_events"),
+    writes=("remember", "correct_memory"),
+    share=0.1,
+    check=_memory_check,
+)
 REMEDIATION = Role(
     "RemediationFinding",
     prompts.REMEDIATION_PROMPT,

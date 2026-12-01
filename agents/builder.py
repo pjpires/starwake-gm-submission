@@ -135,7 +135,9 @@ class Role[OutputT: BaseModel]:
     output_type: type[OutputT]
     tools: tuple[str, ...]  # names in READ_TOOLS
     support: bool = False  # support's read tools, through the gatekeeper
+    # Write tools offered beyond the reads: support's close_report, memory's remember and correct_memory.
     writes: tuple[str, ...] = ()
+    # The share of the run's tool-call limit one run of this role may spend, so enforcement keeps the rest.
     share: float = 1.0
     close_report_id: str | None = None
     check: Callable[[GMDeps, OutputT, int], list[str]] | None = None
