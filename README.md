@@ -65,7 +65,7 @@ A model run refuses to start outside git or on uncommitted changes, untracked fi
 C07's `interrupt` section stops the run inside its first suspension. The runner advances the world through the downtime and saves it next to the run file; `gm resume` continues the same agent there, then grades the run:
 
 ```sh
-uv run gm run C07 --agent scripted   # prints: interrupted; continue with: gm resume <run id>
+uv run gm run C07a --agent scripted   # prints: interrupted; continue with: gm resume <run id>
 uv run gm resume <run id>            # passes in 36 tool calls, both parts counted
 ```
 

@@ -19,6 +19,9 @@ async def support(ctx: AgentContext, tool: str, **args: Any) -> dict[str, Any]:
 
 
 def with_approval(ctx: AgentContext, action: str, target: str, **kwargs: Any) -> dict[str, Any]:
-    """Request approval for a parameterless tier-3 action, then dispatch it under that approval."""
-    approval = ctx.tools.request_approval(action, target)
+    """Request approval for a tier-3 action, then dispatch it under that approval; a denial is returned, not sent."""
+    params = {"parameter": kwargs["parameter"]} if "parameter" in kwargs else None
+    approval = ctx.tools.request_approval(action, target, params)
+    if approval.get("status") != "approved":
+        return {"status": "denied", "error": approval.get("detail"), "approval_ref": approval.get("approval_ref")}
     return getattr(ctx.tools, action)(target, approval_ref=approval.get("approval_ref"), **kwargs)

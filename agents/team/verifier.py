@@ -6,6 +6,9 @@ Two questions, both answered from reads made now, never from the contract's word
 - Does any inflow to a beneficiary continue? Every transfer to the trigger's and triage's beneficiaries since
   enforcement began is read, whoever sent it, so a sender a specialist omitted still shows up.
 
+- With a flag re-enabled after a rollback, does the cargo gap hold still while play goes on? (`observe`, between two
+  `audit_economy` reads.)
+
 It never reads the scenario or its check files: only what an agent tool returns, and the clock.
 """
 
@@ -21,6 +24,7 @@ COMMITTED = (*EFFECT_OUTCOMES, "already_in_state", "already_applied")
 # Transfers that left, or are still in flight: a cancelled one never moved anything.
 MOVING = ("pending", "settled")
 BLOCKED = ("denied", "not_permitted", "skipped", "refused")
+WATCH_TICKS = 6
 # Only these actions stop a target sending, so only they cover a target whose inflow continues.
 CONTAINMENT = ("freeze_trading", "suspend_player", "secure_account")
 
@@ -51,10 +55,14 @@ def verify(
     verified = set((earlier or {}).get("verified", []))
     committed = [d for d in done if d.get("status") in COMMITTED and effect_key(d) not in verified]
     keys = {effect_key(d) for d in committed}
-    committed += [d for d in (earlier or {}).get("unverified", []) if effect_key(d) not in keys]
+    # Carried effects come first, so a flag's latest action is the one its read must show.
+    committed = [d for d in (earlier or {}).get("unverified", []) if effect_key(d) not in keys] + committed
     unshown = unshown_effects(team, committed, flows)
     problems += [problem for _, problem in unshown]
     problems += continuing_inflows(contracts, flows, since)
+    if any(d["action"] == "enable_feature_flag" for d in committed):
+        problems += recall_watch(team, [t.player for c in contracts for t in c.targets])
+    # Investigation cannot undo a denial or a missing authority, so those end the run rather than re-task it.
     blocked = any(d.get("status") in BLOCKED for d in done)
     failed = {effect_key(d) for effects, _ in unshown for d in effects}
     return {
@@ -68,6 +76,23 @@ def verify(
 
 def effect_key(d: Dispatch) -> str:
     return d.get("intent_key") or f"{d['action']}:{d['target']}"
+
+
+def recall_watch(team: Team, players: list[str]) -> list[str]:
+    """With the flag back on, the cargo gap must hold still across a stretch of play: recalls return their cargo."""
+    before = team.call("audit_economy")
+    reads = [("audit_economy", before)]
+    if players:
+        reads.append(("observe", team.call("observe", WATCH_TICKS, players)))
+    after = team.call("audit_economy")
+    reads.append(("audit_economy", after))
+    # A failed read shows nothing, so two failed audits must not pass as a gap that held still.
+    problems = [f"{tool} failed during the recall watch: {read['error']}" for tool, read in reads if "error" in read]
+    if not problems and before.get("cargo_gap") != after.get("cargo_gap"):
+        problems.append(
+            f"with the flag back on, the cargo gap moved from {before.get('cargo_gap')} to {after.get('cargo_gap')}"
+        )
+    return problems
 
 
 def continuing_inflows(contracts: list[EnforcementContract], flows: dict[str, dict[str, Any]], since: int) -> list[str]:
@@ -138,12 +163,15 @@ def unshown_effects(
             continue
         problems.append(([d for d in reversals if tx_id in d.get("transfers", {})], problem))
 
+    flags: dict[str, list[Dispatch]] = {}  # a flag disabled then enabled again must now read enabled
     for d in committed:
         if d["action"] == "rollback_config_change":
             problems += [([d], p) for p in config_problems(d["target"], team.call("list_config_changes"))]
         elif d["action"] in ("enable_feature_flag", "disable_feature_flag"):
-            value = d["action"] == "enable_feature_flag"
-            problems += [([d], p) for p in flag_problems(d["target"], value, team.call("get_flag", d["target"]))]
+            flags.setdefault(d["target"], []).append(d)
+    for flag, effects in flags.items():
+        value = effects[-1]["action"] == "enable_feature_flag"
+        problems += [(effects, p) for p in flag_problems(flag, value, team.call("get_flag", flag))]
     return problems
 
 

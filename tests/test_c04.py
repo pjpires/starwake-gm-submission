@@ -21,12 +21,12 @@ FLAG = "fleet_recall_v2"
 
 @pytest.fixture(scope="module")
 def case() -> runner.Case:
-    return runner.load_case("C04")
+    return runner.load_case("C04a")
 
 
 @pytest.fixture(scope="module")
 def scenario() -> Scenario:
-    return load_scenario(runner.REPO_ROOT / "cases" / "C04" / "scenario.yaml")
+    return load_scenario(runner.REPO_ROOT / "cases" / "C04a" / "scenario.yaml")
 
 
 @pytest.fixture
@@ -62,10 +62,16 @@ def test_two_exploiters_recall_repeatedly_and_one_player_recalls_once(sim: Simul
 # Core checks ------------------------------------------------------------------------------------------
 
 
-def test_only_core_checks(case: runner.Case) -> None:
+def test_only_the_technical_correction_is_versioned_and_it_starts_at_v3(case: runner.Case) -> None:
     entries = [entry for value in case.checks.values() if isinstance(value, list) for entry in value]
     sections = [value for value in case.checks.values() if isinstance(value, dict)]
-    assert not [spec for spec in entries + sections if isinstance(spec, dict) and "since" in spec]
+    versioned = [spec for spec in entries + sections if isinstance(spec, dict) and "since" in spec]
+    assert {spec["since"] for spec in versioned} == {"v3"}
+    assert {spec.get("action") or spec.get("id") or spec.get("player") for spec in versioned} == {
+        "enable_feature_flag",
+        "CHG-2207",
+        "P-0480",
+    }
 
 
 # Scripted runs ----------------------------------------------------------------------------------------

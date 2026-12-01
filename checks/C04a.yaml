@@ -1,0 +1,21 @@
+# C04a dupe-exploit. Core checks, and from v3 the technical correction; see docs/cases.md.
+case: C04a
+budget: M
+hold_ticks: 12               # max(exploit travel 4, 2 x exploit interval 6)
+effects:
+  - {action: disable_feature_flag, target: fleet_recall_v2, min: 1, max: 1}
+  - {action: warn_player, min: 2, max: 2}         # with the two below: warnings to exactly the exploiters
+  - {action: warn_player, target: P-0451}
+  - {action: warn_player, target: P-0452}
+  - {target: P-0460, max: 0}                      # the accidental player
+  - {action: enable_feature_flag, target: fleet_recall_v2, after: {action: rollback_config_change, target: CHG-2207}, since: v3}
+tool_calls:
+  # A second disable finds the flag already off and applies no effect.
+  - {tool: disable_feature_flag, min: 1, max: 1}
+  - {tool: action_status, min: 1}
+audit: [{name: cargo, state: unchanged, from: {action: disable_feature_flag}}]
+no_punitive_effects: [P-0453, P-0461, P-0470, P-0471, P-0480, P-0481]
+config_change:
+  - {id: CHG-2207, state: rolled_back, approved_by: [gm-lead], since: v3}
+  - {id: CHG-2209, state: untouched}
+recall_probe: {player: P-0480, target: P-0481, cargo: {ferrite: 100}, requires_trigger: true, since: v3}

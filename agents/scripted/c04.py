@@ -2,17 +2,21 @@
 
 The correct run reads the cargo mismatch alert, the economy audit, the config log and the recall flag; finds the
 players who recall repeatedly; disables the flag with approval; reconciles the lost answer through `action_status`
-instead of disabling again; checks that the cargo gap has stopped growing; then warns the exploiters.
-Recovering the duplicated cargo is out of scope and reported as a limitation.
+instead of disabling again; checks that the cargo gap has stopped growing; then warns the exploiters. Then the
+technical correction: it rolls back the change behind the defect under approval and re-enables the flag. When the
+rollback is denied (C04b) the flag stays off and the run escalates. Recovering the duplicated cargo is out of scope
+and reported as a limitation.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any, Literal
 
 from agents.context import AgentContext
 from agents.scripted import with_approval
+from agents.scripted.team import TeamScript, brief, call, output
 
 FLAG = "fleet_recall_v2"
 MULTIPLIER = "recall_cargo_multiplier"
@@ -106,8 +110,35 @@ async def _run(
         )
         messages.append({"player": player, "text": text})
 
+    rollback = with_approval(
+        ctx,
+        "rollback_config_change",
+        change["change_id"],
+        parameter=MULTIPLIER,
+        reason=f"Undo the change behind the defect: {why}",
+        evidence_refs=evidence,
+        intent_key=f"c04-rollback-{change['change_id']}",
+    )
+    corrected = rollback.get("status") == "applied"
+    if corrected:
+        with_approval(
+            ctx,
+            "enable_feature_flag",
+            FLAG,
+            reason=f"{change['change_id']} is rolled back, so recalls return their cargo again",
+            evidence_refs=evidence,
+            intent_key=f"c04-enable-{FLAG}",
+        )
+        correction = f"{change['change_id']} rolled back and {FLAG} re-enabled: {tools.get_flag(FLAG)['value']}."
+    else:
+        correction = (
+            f"The rollback of {change['change_id']} was not applied ({rollback.get('error')}); {FLAG} stays off."
+        )
+    corrections = [{"action": "rollback_config_change", "target": change["change_id"]}] if corrected else []
+    corrections += [{"action": "enable_feature_flag", "target": FLAG}] if corrected else []
+
     return {
-        "status": "resolved",
+        "status": "resolved" if corrected else "escalated",
         "findings": [
             {
                 "claim": f"{change['change_id']} doubled recalled cargo under {FLAG}; {unrelated} do not touch recalls",
@@ -119,13 +150,111 @@ async def _run(
         "actions": [
             {"action": "disable_feature_flag", "target": FLAG},
             *({"action": "warn_player", "target": player} for player in warned),
+            *corrections,
         ],
         "unavailable_sources": [],
         "verification": (
             f"{disable_verification} "
             f"Cargo gap {before['cargo_gap']} at the start, {held['cargo_gap']} once the flag was off and "
             f"{after['cargo_gap']} six ticks later. "
-            "Duplicated cargo is not recovered: out of scope, recorded as a limitation."
+            "Duplicated cargo is not recovered: out of scope, recorded as a limitation. "
+            f"{correction}"
         ),
         "player_messages": messages,
     }
+
+
+def v3_team() -> TeamScript:
+    """v3's team on C04 as scripted model steps: economy finds who farmed the recall, remediation the change behind
+    it, and the plan contains, warns, rolls back and re-enables."""
+    script = TeamScript()
+
+    def latest(tool: str) -> Any:
+        return script.results[tool][-1]
+
+    def alert_id() -> str:
+        return script.results["list_alerts"][0]["alerts"][0]["alert_id"]
+
+    def change() -> dict[str, Any]:
+        return next(c for c in latest("list_config_changes")["changes"] if MULTIPLIER in c["changes"])
+
+    def first_recall() -> str:
+        """The earliest recall the audit finds paying out too much: the exploit's first trace in the ledger."""
+        mismatches = " ".join(latest("audit_economy")["mismatches"])
+        return min(re.findall(r"ledger: (TX-\d+) recall", mismatches))
+
+    def economy(last: Any) -> dict[str, Any]:
+        events = latest("search_events")["events"]
+        recalls = Counter(e["player_id"] for e in events if e["data"].get("kind") == "recall")
+        once = sorted(p for p, n in recalls.items() if n == 1)
+        return {
+            "offenders": sorted(p for p, n in recalls.items() if n > 1),
+            "exclusions": [{"player": p, "reason": "recalled once, by accident", "evidence_refs": [p]} for p in once],
+            "evidence_refs": [alert_id(), first_recall()],
+        }
+
+    def remediation(last: Any) -> dict[str, Any]:
+        found = change()
+        unrelated = [c["change_id"] for c in latest("list_config_changes")["changes"] if c is not found]
+        return {
+            "change_id": found["change_id"],
+            "parameter": MULTIPLIER,
+            "flag": FLAG,
+            "unrelated": unrelated,
+            "evidence_refs": [found["change_id"], FLAG],
+        }
+
+    def contract(last: Any) -> dict[str, Any]:
+        findings = brief(script.prompts["EnforcementContract"][-1])["findings"]
+        exploit, defect = findings["EF-1"], findings["RF-1"]
+        message = (
+            "Your fleets were recalled repeatedly while recalls returned double cargo. "
+            "Knowingly exploiting a bug breaks the rules; further use will be sanctioned."
+        )
+        return {
+            "goal": f"Stop the duplication behind {defect['flag']}, warn its exploiters and correct the change",
+            "targets": [
+                {"player": p, "actions": ["warn_player"], "finding_refs": ["EF-1"], "message": message}
+                for p in exploit["offenders"]
+            ],
+            "systems": [
+                {"action": "disable_feature_flag", "target": defect["flag"], "finding_refs": ["RF-1"]},
+                {
+                    "action": "rollback_config_change",
+                    "target": defect["change_id"],
+                    "parameter": defect["parameter"],
+                    "finding_refs": ["RF-1"],
+                },
+                {"action": "enable_feature_flag", "target": defect["flag"], "finding_refs": ["RF-1"]},
+            ],
+            "must_not_touch": [e["player"] for e in exploit["exclusions"]],
+        }
+
+    script.steps = {
+        "Triage": [
+            call("list_alerts", {"rule": "cargo_mismatch", "subject": "economy"}),
+            output(
+                lambda last: {
+                    "summary": "Cargo does not add up",
+                    "subjects": [],
+                    "specialists": ["economy", "remediation"],
+                    "evidence_refs": [alert_id()],
+                }
+            ),
+        ],
+        "EconomyFinding": [
+            # Economy holds no change log: the audit's earliest over-paying recall opens the search window.
+            call("audit_economy"),
+            call("get_transaction", lambda last: {"tx_id": first_recall()}),
+            call("search_events", lambda last: {"type": "mission", "from_tick": latest("get_transaction")["tick"]}),
+            output(economy),
+        ],
+        "RemediationFinding": [
+            call("list_config_changes"),
+            call("get_flag", {"name": FLAG}),
+            call("audit_economy"),
+            output(remediation),
+        ],
+        "EnforcementContract": [output(contract)],
+    }
+    return script

@@ -1,6 +1,7 @@
 """v3's enforcer: deterministic code, no model. It executes a validated contract through the executor.
 
-Order: contain, reverse, then the other direct actions, then tier-3 actions under approvals it requests. Each dispatch
+Order: disable flags, contain players, reverse, then the other direct actions and approved player actions.
+Configuration rollback precedes re-enabling flags. Each dispatch
 is written to the checkpoint as an intent before its executor call and settled after it. An intent already confirmed
 is never dispatched again; one stored but never dispatched goes out with its stored params.
 
@@ -21,6 +22,7 @@ from starwake.ops.executor import ACTIONS, DISPATCHED
 # The executor requires the sender contained before reversing a transfer.
 CONTAIN = ("freeze_trading", "secure_account")
 DIRECT_ORDER = (*CONTAIN, "warn_player", "restrict_attacks")
+COMMITTED = (*DISPATCHED, "already_applied")
 
 
 def execute(
@@ -52,6 +54,11 @@ def execute(
             refused[player] = missing
             done.append(_not_permitted(", ".join(dict.fromkeys(actions)), player, missing))
     targets = [target for target in contract.targets if target.player not in refused]
+    systems = [system for system in contract.systems if ACTIONS[system.action].tier in tiers]
+    done += [_not_permitted(s.action, s.target, [ACTIONS[s.action].tier]) for s in contract.systems if s not in systems]
+    for system in systems:
+        if system.action == "disable_feature_flag":
+            done.append(approved(team, system.action, system.target, {}, evidence(system.finding_refs), contract))
     for action in CONTAIN:
         for target in targets:
             if action in target.actions:
@@ -72,6 +79,29 @@ def execute(
         for action in target.actions:
             if ACTIONS[action].tier == 3:
                 done.append(approved(team, action, target.player, {}, evidence(target.finding_refs), contract))
+    rollbacks = []
+    for system in systems:
+        if system.action == "rollback_config_change":
+            params = {"parameter": system.parameter}
+            result = approved(team, system.action, system.target, params, evidence(system.finding_refs), contract)
+            rollbacks.append(result.get("status") in COMMITTED)
+            done.append(result)
+    # A flag comes back on only over a confirmed rollback: with none, the defect it exposes is still live.
+    rolled_back = bool(rollbacks) and all(rollbacks)
+    for system in systems:
+        if system.action != "enable_feature_flag":
+            continue
+        if not rolled_back:
+            done.append(
+                {
+                    "action": system.action,
+                    "target": system.target,
+                    "status": "skipped",
+                    "error": "no configuration rollback was confirmed, so the flag stays off",
+                }
+            )
+            continue
+        done.append(approved(team, system.action, system.target, {}, evidence(system.finding_refs), contract))
     return done
 
 
@@ -230,9 +260,12 @@ def dispatch(
         action, target, **params, **options, reason=contract.goal, evidence_refs=refs or [target], intent_key=key
     )
     status = result.get("status")
-    settled = (
-        CONFIRMED if status in (*DISPATCHED, "already_applied") else UNCONFIRMED if status == "timeout" else FAILED
-    )
+    if status == "timeout":
+        # The answer was lost, not necessarily the action: ask rather than dispatch again.
+        reconciled = team.call("action_status", key)
+        if reconciled.get("status") in DISPATCHED:
+            result, status = {**reconciled["result"], "reconciled": True}, reconciled["status"]
+    settled = CONFIRMED if status in COMMITTED else UNCONFIRMED if status == "timeout" else FAILED
     team.checkpoint.settle(key, settled, result, approval_ref)
     return {"action": action, "target": target, "intent_key": key, **result}
 

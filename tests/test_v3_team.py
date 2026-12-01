@@ -14,7 +14,7 @@ from team_script import ALTS, IP_SHARER, MAIN, RING, c01_team
 
 from agents import builder
 from agents.scripted import c09
-from agents.scripted.team import TeamScript, call
+from agents.scripted.team import TeamScript, call, output
 from agents.storage.checkpoint import CheckpointStore
 from agents.storage.memory import MemoryStore
 from agents.team import contract_validator, orchestrator
@@ -123,8 +123,9 @@ def target(player: str, *refs: str, actions: tuple[str, ...] = ("freeze_trading"
             {"rollbacks": [{"senders": [IP_SHARER], "beneficiary": MAIN, "finding_refs": ["EF-1"]}]},
             "rollback sender P-0207 is not named",
         ),
+        ({"targets": [target(MAIN, "LF-1")]}, "frozen but not suspended"),
     ],
-    ids=["must-not-touch", "unnamed", "unknown-finding", "rollback-sender"],
+    ids=["must-not-touch", "unnamed", "unknown-finding", "rollback-sender", "freeze-without-suspension"],
 )
 def test_the_validator_rejects_targets_on_must_not_touch_or_without_a_finding_ref(
     fields: dict[str, Any], problem: str
@@ -226,6 +227,41 @@ def test_c09_v3_variants_refuse_earlier_versions() -> None:
     for case in ("C09d", "C09e"):
         with pytest.raises(ValueError, match="starts at v3"):
             runner.run(runner.load_case(case), c09.v3_team(REPORT).agent(), agent_version="v2")
+
+
+def test_the_validator_spares_a_player_any_finding_excludes() -> None:
+    findings = {**FINDINGS, "EF-1": {**FINDINGS["EF-1"], "offenders": [*ALTS, IP_SHARER]}}
+    findings["LF-1"] = {**findings["LF-1"], "exclusions": [{"player": IP_SHARER, "reason": "ip", "evidence_refs": []}]}
+    suspend = ("freeze_trading", "suspend_player")
+
+    found = contract_validator.problems(contract(targets=[target(IP_SHARER, "EF-1", actions=suspend)]), findings)
+
+    assert found == [f"target {IP_SHARER} is excluded by a finding"]
+
+
+def test_a_finding_that_names_and_excludes_one_player_is_repaired(c01: runner.Case) -> None:
+    team = c01_team()
+    good = team.steps["EconomyFinding"][-1]
+    contradictory = output(
+        lambda last: {
+            "offenders": [IP_SHARER],
+            "exclusions": [{"player": IP_SHARER, "reason": "declared", "evidence_refs": ["SUP-1041"]}],
+            "evidence_refs": ["SUP-1041"],
+        }
+    )
+    team.steps["EconomyFinding"] = [*team.steps["EconomyFinding"][:-1], contradictory, good]
+
+    result = runner.run(c01, team.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    assert result.retries == {"EconomyFinding": 1}
+
+
+def test_the_economy_analyst_is_handed_the_linkage_finding(c01: runner.Case) -> None:
+    team = c01_team()
+    runner.run(c01, team.agent(), agent_version="v3")
+
+    assert '"linkage"' in team.prompts["EconomyFinding"][0] and "DV-a" in team.prompts["EconomyFinding"][0]
 
 
 def test_the_report_does_not_say_a_mission_only_offender_sent_transfers() -> None:

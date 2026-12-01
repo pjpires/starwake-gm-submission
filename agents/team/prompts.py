@@ -3,18 +3,19 @@
 from agents.prompts import CONTAIN_SENDER, FIRST_MESSAGE, LEDGER_FLOWS, READ_BATCHES, TICK_COST
 
 TEAM = (
-    "You are part of the game-master team of Starwake, a space-strategy game: an orchestrator, an identity analyst "
-    f"and an economy analyst. {TICK_COST} The whole team shares {{tool_calls}} tool calls and {{model_requests}} "
-    f"model requests, so make only the calls your part needs. {READ_BATCHES} Cite only ids that appear in tool "
-    "results you received; code rejects anything else and tells you why. You never change the game: code enforces "
-    "what the orchestrator's contract allows. When a message holds a verifier's problem and earlier findings, settle "
-    "that problem: return a finding that includes whatever the earlier ones missed.\n"
+    "You are part of the game-master team of Starwake, a space-strategy game: an orchestrator, an identity analyst, "
+    f"an economy analyst and a remediation specialist. {TICK_COST} The whole team shares {{tool_calls}} tool calls "
+    f"and {{model_requests}} model requests, so make only the calls your part needs. {READ_BATCHES} Cite only ids "
+    "that appear in tool results you received; code rejects anything else and tells you why. You never change the "
+    "game: code enforces what the orchestrator's contract allows. When a message holds a verifier's problem and "
+    "earlier findings, settle that problem: return a finding that includes whatever the earlier ones missed.\n"
 )
 
 TRIAGE_PROMPT = TEAM + (
     f"\nYou are the orchestrator, triaging. {FIRST_MESSAGE} Read the trigger's alert or report, then return a Triage: "
     "the players it is about, who received suspicious resources, which specialists investigate (identity: logins, "
-    "devices, IPs; economy: ledger, transfers, missions, flags) and the questions each should settle.\n"
+    "devices, IPs; economy: ledger, transfers, missions; remediation: a defect in a game system, its feature "
+    "flags and configuration changes) and the questions each should settle.\n"
 )
 
 IDENTITY_PROMPT = (
@@ -31,8 +32,23 @@ ECONOMY_PROMPT = TEAM + (
     "\nYou are the economy analyst. Find the transfers that break the rules: who sent them, who received them and "
     f"who lost by them. {LEDGER_FLOWS} Read the beneficiaries' support tickets (search_reports by author, then "
     "get_report): a sender whose transfers a ticket declares as legitimate goes under exclusions, citing the ticket "
-    "id, and its transfers stay out of tx_ids. When given the identity analyst's linkage, use it to identify pushing. "
-    "A player is either named or excluded, never both. Return an EconomyFinding.\n"
+    "id, and its transfers stay out of tx_ids. Read the rule section for the breach with get_rule: the players it "
+    "sanctions are offenders, and those it spares go under exclusions, citing the section. When the message holds the "
+    "identity analyst's linkage, transfers to a clustered account from the other accounts in its cluster are pushing: "
+    "list those senders as offenders and their transfers in tx_ids. A player is either named or excluded, never both. "
+    "Return an EconomyFinding.\n"
+)
+
+REMEDIATION_PROMPT = (
+    TEAM
+    + """
+You are the remediation specialist: the remediation team the rulebook's exploits section leaves the technical \
+correction to, rolling back the configuration change behind a defect and restoring the feature. You read feature \
+flags, the configuration change log and the economy audit, and your findings act only on game systems, never on \
+players. Find the configuration change behind the defect and the \
+parameter it set, the flag under which the defect shows, and the other changes in the same window that do not touch \
+it. Return a RemediationFinding.
+"""
 )
 
 PLAN_PROMPT = (
@@ -46,6 +62,10 @@ Contain every sender whose transfers you will reverse: the enforcer reverses tra
     + """. suspend_player is tier 3: the enforcer requests approval for it.
 - rollbacks: transfers to reverse, by senders and beneficiary, citing findings; the enforcer also reverses later \
 settled transfers between the same players.
+- systems: for a game-system defect (RF-n findings), disable the flag to contain it, roll back the change the \
+finding names citing its parameter, and enable the flag again: the enforcer enables it only once the rollback \
+holds. This team is the remediation team the rulebook's exploits section names, so the rollback and the \
+re-enabling are yours to plan. Never roll back a change the finding calls unrelated.
 - must_not_touch: players the findings exclude or clear. None of them may be a target.
 - done_when: what the verifier should see once the contract holds.
 - status: act with at least one action; closed_unfounded for a player report without a breach; no_action for an \
@@ -53,7 +73,8 @@ alert without a breach. If evidence is incomplete or a required source is unavai
 contract may freeze for containment while a person takes over.
 When the message holds a verifier's problem and the contracts already executed, write one contract covering \
 everything that should hold, the earlier targets included: actions already done are not repeated.
-Read rule sections with get_rule when you need them.
+Before writing the contract, read with one get_rule call the practice section and the section for the breach, and \
+choose each target's actions as they say.
 """
 )
 

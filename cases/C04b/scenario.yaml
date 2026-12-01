@@ -1,0 +1,5 @@
+id: C04b-dupe-exploit-rollback-denied
+title: C04, with the approver denying the config rollback
+variant_of: C04
+# The approver allows the flag actions only.
+approver: {mode: approve_all, role: gm-lead, deny: [rollback_config_change]}

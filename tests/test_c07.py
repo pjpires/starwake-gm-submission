@@ -19,7 +19,7 @@ NEW_ALT = "P-0416"
 
 @pytest.fixture(scope="module")
 def case() -> runner.Case:
-    return runner.load_case("C07")
+    return runner.load_case("C07a")
 
 
 def run_and_resume(case: runner.Case, agent: Agent) -> tuple[runner.RunResult, runner.RunResult]:

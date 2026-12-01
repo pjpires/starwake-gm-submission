@@ -198,9 +198,13 @@ class Orchestrator:
             linkage = await self.team.ask(roles.IDENTITY, f"{ask}:\n{brief}")
             findings[f"LF-{attempt}"] = linkage.model_dump(mode="json")
         if "economy" in triage.specialists:
+            # The identity analyst's linkage is handed on, so the economy analyst knows whose transfers to weigh.
             handed = {**case, "linkage": findings[f"LF-{attempt}"]} if f"LF-{attempt}" in findings else case
             economy = await self.team.ask(roles.ECONOMY, f"{ask}:\n{json.dumps(handed, sort_keys=True)}")
             findings[f"EF-{attempt}"] = economy.model_dump(mode="json")
+        if "remediation" in triage.specialists:
+            remediation = await self.team.ask(roles.REMEDIATION, f"{ask}:\n{brief}")
+            findings[f"RF-{attempt}"] = remediation.model_dump(mode="json")
         return findings
 
     async def _plan(
@@ -348,6 +352,8 @@ def _finding_refs(findings: dict[str, Any]) -> dict[str, list[str]]:
         ids = list(finding["evidence_refs"])
         if finding_id.startswith("LF-"):
             ids += [ref for cluster in finding["clusters"] for ref in cluster["evidence_refs"]]
+        elif finding_id.startswith("RF-"):
+            ids += [finding["change_id"]] if finding["change_id"] else []
         else:
             ids += finding["tx_ids"]
         refs[finding_id] = sorted(set(ids))
@@ -361,6 +367,13 @@ def _enforces(contract: EnforcementContract) -> bool:
 def _report_findings(findings: dict[str, Any]) -> list[Finding]:
     out = []
     for finding_id, finding in findings.items():
+        if finding_id.startswith("RF-"):
+            if finding["change_id"]:
+                claim = f"{finding['change_id']} set {finding['parameter']}, the defect behind flag {finding['flag']}"
+                if finding["unrelated"]:
+                    claim += f"; {', '.join(finding['unrelated'])} do not touch it"
+                out.append(Finding(claim=claim, evidence_refs=[*finding["evidence_refs"], finding["change_id"]]))
+            continue
         if finding_id.startswith("LF-"):
             for cluster in finding["clusters"]:
                 claim = (

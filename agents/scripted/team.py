@@ -30,6 +30,7 @@ ROLES = {
     "LinkageFinding": "You are the identity analyst.",
     "EconomyFinding": "You are the economy analyst.",
     "EnforcementContract": "You are the orchestrator, planning.",
+    "RemediationFinding": "You are the remediation specialist:",
     "Closure": "You are the orchestrator, closing.",
 }
 
@@ -80,12 +81,12 @@ def output(fields: dict[str, Any] | Callable[[Any], dict[str, Any]]) -> Step:
     return step
 
 
+def brief(prompt: str) -> dict[str, Any]:
+    """The JSON a role's first message carries, between its lead-in and the allowance line after it."""
+    return json.loads(prompt[prompt.index("{") : prompt.rindex("}") + 1])
+
+
 PLAYER_ID = re.compile(r"\bP-\d{4}\b")
-
-
-def _brief(prompt: str) -> dict[str, Any]:
-    result, _ = json.JSONDecoder().raw_decode(prompt.split("\n", 1)[1])
-    return result
 
 
 def ring_team(main: str, *, ticket: bool = False) -> TeamScript:
@@ -102,8 +103,7 @@ def ring_team(main: str, *, ticket: bool = False) -> TeamScript:
         """The alert from triage's read, or, in a resumed process that reused triage, from the role's brief."""
         if "list_alerts" in script.results:
             return script.results["list_alerts"][0]["alerts"][0]["alert_id"]
-        brief = _brief(script.prompts["EconomyFinding"][-1])
-        return brief["triage"]["evidence_refs"][0]
+        return brief(script.prompts["EconomyFinding"][-1])["triage"]["evidence_refs"][0]
 
     def on_device() -> tuple[str, list[str]]:
         shared = [entry for entry in latest("shared_identifiers")["shared_with"] if entry["devices"]]
@@ -146,7 +146,7 @@ def ring_team(main: str, *, ticket: bool = False) -> TeamScript:
 
     def contract(last: Any) -> dict[str, Any]:
         """Every player the findings in the message name, frozen, reversed and suspended; exclusions spared."""
-        findings = _brief(script.prompts["EnforcementContract"][-1])["findings"]
+        findings = brief(script.prompts["EnforcementContract"][-1])["findings"]
         named: dict[str, list[str]] = {}
         for finding_id, finding in findings.items():
             players = (

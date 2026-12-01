@@ -59,16 +59,16 @@ def test_a_report_has_one_row_per_case_and_lists_failed_checks(
 
 
 def test_a_resumed_run_replaces_the_run_it_continued() -> None:
-    runs = {"stopped": record("C07", "FAIL", 40), "resumed": record("C07", "PASS", 70, resumed_from="stopped")}
+    runs = {"stopped": record("C07a", "FAIL", 40), "resumed": record("C07a", "PASS", 70, resumed_from="stopped")}
 
     assert report.final_runs(runs) == [runs["resumed"]]
 
 
 def test_a_checkpoint_resumed_twice_is_refused() -> None:
     runs = {
-        "stopped": record("C07", "FAIL", 40),
-        "first": record("C07", "PASS", 70, resumed_from="stopped"),
-        "second": record("C07", "PASS", 72, resumed_from="stopped"),
+        "stopped": record("C07a", "FAIL", 40),
+        "first": record("C07a", "PASS", 70, resumed_from="stopped"),
+        "second": record("C07a", "PASS", 72, resumed_from="stopped"),
     }
 
     with pytest.raises(report.Mixed, match="stopped resumed more than once"):
@@ -76,7 +76,7 @@ def test_a_checkpoint_resumed_twice_is_refused() -> None:
 
 
 def test_a_run_resumed_on_other_code_is_refused() -> None:
-    moved = record("C07", "PASS", 70, resume_code_revision={"sha": "1" * 40, "dirty": False})
+    moved = record("C07a", "PASS", 70, resume_code_revision={"sha": "1" * 40, "dirty": False})
 
     with pytest.raises(report.Mixed, match="resumed on other code"):
         report.render({"a": moved}, "m1", cli.estimated_cost)

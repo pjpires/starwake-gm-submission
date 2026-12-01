@@ -326,7 +326,7 @@ def test_a_freeze_that_a_later_read_shows_lifted_fails_verification_though_v1_ac
 def test_a_config_rollback_that_the_change_list_shows_live_fails_verification_though_v1_accepts_the_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    team = team_on("C04")
+    team = team_on("C04a")
     tools = team.ctx.tools
     approval = tools.request_approval("rollback_config_change", "CHG-2207", {"parameter": "recall_cargo_multiplier"})
     rollback = tools.rollback_config_change(

@@ -1,3 +1,4 @@
+# The shared world for the C07 variants (C07a, C07b); not runnable on its own.
 id: C07-interrupt-resume
 title: The C01 ring, interrupted after the first suspension; during the downtime a new alt joins the ring device and pushes
 seed: 101

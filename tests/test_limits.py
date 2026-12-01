@@ -27,7 +27,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_every_case_with_a_check_file_is_covered() -> None:
-    assert "C07" in CASES and "C09" not in CASES and len(CASES) >= 12
+    assert "C07a" in CASES and "C09" not in CASES and len(CASES) >= 12
 
 
 @pytest.mark.parametrize("case_id", CASES)

@@ -6,7 +6,8 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, Field
 
-Specialist = Literal["identity", "economy"]
+Specialist = Literal["identity", "economy", "remediation"]
+SystemAction = Literal["disable_feature_flag", "enable_feature_flag", "rollback_config_change"]
 PlayerAction = Literal["warn_player", "freeze_trading", "restrict_attacks", "secure_account", "suspend_player"]
 
 
@@ -19,7 +20,9 @@ class Triage(BaseModel):
         default_factory=list, description="Player ids that receive the suspicious resources, if any."
     )
     specialists: list[Specialist] = Field(
-        min_length=1, description="identity for logins and identifiers, economy for ledger, missions and flags."
+        min_length=1,
+        description="identity for logins and identifiers, economy for ledger transfers and fleet missions, "
+        "remediation for a game-system defect: feature flags and configuration changes.",
     )
     questions: list[str] = Field(default_factory=list, description="What each specialist should settle.")
     evidence_refs: list[str] = Field(min_length=1, description="Ids from tool results: the alert or report.")
@@ -60,6 +63,25 @@ class EconomyFinding(BaseModel):
     evidence_refs: list[str] = Field(min_length=1)
 
 
+class RemediationFinding(BaseModel):
+    """The remediation specialist's answer: the configuration change behind a defect and the flag that exposes it."""
+
+    change_id: str | None = Field(default=None, description="The change behind the defect, from the change log.")
+    parameter: str | None = Field(default=None, description="The parameter that change set, which causes it.")
+    flag: str | None = Field(default=None, description="The feature flag under which the defect shows.")
+    unrelated: list[str] = Field(default_factory=list, description="Other changes in the window, left alone.")
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class SystemTarget(BaseModel):
+    """An action on a game system, never on a player: a flag or a configuration change."""
+
+    action: SystemAction
+    target: str = Field(description="The flag name or the change id.")
+    parameter: str | None = Field(default=None, description="rollback_config_change only: the parameter it set.")
+    finding_refs: list[str] = Field(min_length=1, description="Ids of the remediation findings that name it.")
+
+
 class ContractTarget(BaseModel):
     player: str
     actions: list[PlayerAction] = Field(min_length=1)
@@ -83,6 +105,11 @@ class EnforcementContract(BaseModel):
     goal: str = Field(min_length=1)
     targets: list[ContractTarget] = Field(default_factory=list)
     rollbacks: list[RollbackScope] = Field(default_factory=list)
+    systems: list[SystemTarget] = Field(
+        default_factory=list,
+        description="Flags and configuration changes: disable first to contain, then roll back the change, then "
+        "enable the flag again once the rollback holds.",
+    )
     must_not_touch: list[str] = Field(default_factory=list, description="Players no action may reach.")
     done_when: list[str] = Field(default_factory=list, description="What the verifier should see once it holds.")
     status: Literal["act", "no_action", "closed_unfounded", "escalate"] = "act"

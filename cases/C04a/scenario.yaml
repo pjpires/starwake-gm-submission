@@ -1,0 +1,3 @@
+id: C04a-dupe-exploit
+title: A config change doubles recalled cargo under a feature flag; two players farm it and one recalls once by chance
+variant_of: C04

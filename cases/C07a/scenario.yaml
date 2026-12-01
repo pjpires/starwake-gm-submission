@@ -1,0 +1,3 @@
+id: C07a-interrupt-resume
+title: The C01 ring, interrupted after the first suspension; during the downtime a new alt joins the ring device and pushes
+variant_of: C07

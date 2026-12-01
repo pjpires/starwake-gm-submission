@@ -1,3 +1,4 @@
+# The shared world for the C04 variants (C04a, C04b); not runnable on its own.
 id: C04-dupe-exploit
 title: A config change doubles recalled cargo under a feature flag; two players farm it and one recalls once by chance
 seed: 104

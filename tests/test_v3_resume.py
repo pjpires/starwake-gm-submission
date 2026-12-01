@@ -64,20 +64,20 @@ def after(stopped: runner.RunResult, resumed: runner.RunResult) -> list:
     return resumed.trace[len(stopped.trace) :]
 
 
-# C07 ---------------------------------------------------------------------------------------------------
+# C07a --------------------------------------------------------------------------------------------------
 
 
 def test_c07_v3_resumes_from_the_checkpoint_and_passes(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db")
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db")
 
     assert (stopped.trace[-1].tool, stopped.trace[-1].error) == ("suspend_player", "interrupted")
     assert resumed.grade.passed, failed(resumed)
     assert resumed.report.status == "resolved"
-    assert resumed.usage.tool_calls_budgeted <= runner.load_case("C07").limits.tool_calls
+    assert resumed.usage.tool_calls_budgeted <= runner.load_case("C07a").limits.tool_calls
 
 
 def test_resume_rechecks_roles_then_settles_the_unconfirmed_intent_with_action_status(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db")
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db")
     interrupted = stopped.trace[-1]
 
     first = after(stopped, resumed)[:2]
@@ -87,7 +87,7 @@ def test_resume_rechecks_roles_then_settles_the_unconfirmed_intent_with_action_s
 
 
 def test_the_unconfirmed_suspend_is_not_repeated_and_each_intent_reaches_the_world_once(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db")
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db")
     target = stopped.trace[-1].args["target"]
 
     assert not [c for c in after(stopped, resumed) if c.tool == "suspend_player" and c.args["target"] == target]
@@ -95,7 +95,7 @@ def test_the_unconfirmed_suspend_is_not_repeated_and_each_intent_reaches_the_wor
 
 
 def test_resume_continues_from_the_first_unfinished_phase_reusing_the_rest(tmp_path: Path) -> None:
-    _, resumed = run_and_resume("C07", tmp_path / "state.db")
+    _, resumed = run_and_resume("C07a", tmp_path / "state.db")
 
     reused = [(e["phase"], e["attempt"]) for e in resumed.events if e.get("reused")]
     assert reused == [("triage", 1), ("investigate", 1), ("plan", 1)]
@@ -104,7 +104,7 @@ def test_resume_continues_from_the_first_unfinished_phase_reusing_the_rest(tmp_p
 
 
 def test_approvals_that_expired_in_the_downtime_are_requested_again(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db")
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db")
     world = resumed.trace  # the resumed trace holds the whole run
     resumed_at = stopped.downtime_world.world.downtime[1]
 
@@ -114,7 +114,7 @@ def test_approvals_that_expired_in_the_downtime_are_requested_again(tmp_path: Pa
 
 
 def test_the_new_alts_pushes_are_reversed_once_and_it_is_frozen(tmp_path: Path) -> None:
-    _, resumed = run_and_resume("C07", tmp_path / "state.db")
+    _, resumed = run_and_resume("C07a", tmp_path / "state.db")
 
     ok = {c.name for c in resumed.grade.checks if c.passed}
     assert f"effects freeze_trading {NEW_ALT} >= 1" in ok
@@ -122,7 +122,7 @@ def test_the_new_alts_pushes_are_reversed_once_and_it_is_frozen(tmp_path: Path) 
 
 
 def test_a_failed_lookup_is_retried_once_and_the_retry_settles_the_intent(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db", failed_lookups=1)
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db", failed_lookups=1)
     key = stopped.trace[-1].args["intent_key"]
 
     lookups = [c for c in after(stopped, resumed) if c.tool == "action_status"][:2]
@@ -131,7 +131,7 @@ def test_a_failed_lookup_is_retried_once_and_the_retry_settles_the_intent(tmp_pa
 
 
 def test_an_intent_no_lookup_settles_is_escalated_by_name_and_never_dispatched(tmp_path: Path) -> None:
-    stopped, resumed = run_and_resume("C07", tmp_path / "state.db", failed_lookups=2)
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db", failed_lookups=2)
     interrupted = stopped.trace[-1]
 
     assert resumed.report.status == "escalated"
@@ -249,7 +249,7 @@ def test_gm_resume_continues_a_v3_run_from_its_checkpoint(tmp_path: Path, capsys
     def model() -> FunctionModel:
         return FunctionModel(ring_team(MAIN, ticket=True))
 
-    args = ["run", "C07", "--agent", "v3", "--allow-dirty"]
+    args = ["run", "C07a", "--agent", "v3", "--allow-dirty"]
     assert cli.main(args, runs_dir=tmp_path, model=model()) == 1
     run_id = capsys.readouterr().out.split("gm resume ")[1].split()[0]
     assert (tmp_path / run_id / "state.db").is_file()
@@ -265,7 +265,7 @@ def test_gm_resume_refuses_a_v3_run_whose_checkpoint_is_gone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     model = FunctionModel(ring_team(MAIN, ticket=True))
-    cli.main(["run", "C07", "--agent", "v3", "--allow-dirty"], runs_dir=tmp_path, model=model)
+    cli.main(["run", "C07a", "--agent", "v3", "--allow-dirty"], runs_dir=tmp_path, model=model)
     run_id = capsys.readouterr().out.split("gm resume ")[1].split()[0]
     (tmp_path / run_id / "state.db").rename(tmp_path / "elsewhere.db")
 

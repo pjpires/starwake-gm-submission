@@ -304,7 +304,7 @@ def test_a_v2_runs_memory_survives_gm_resume(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(cli.runner, "run", v2_run)
     model = FunctionModel(lambda messages, info: ModelResponse(parts=[]))
     args = ["--allow-dirty"]
-    assert cli.main(["run", "C07", "--agent", "v2", *args], runs_dir=tmp_path, model=model) == 1
+    assert cli.main(["run", "C07a", "--agent", "v2", *args], runs_dir=tmp_path, model=model) == 1
     run_id = capsys.readouterr().out.split("gm resume ")[1].split()[0]
     stopped = json.loads((tmp_path / f"{run_id}.json").read_text(encoding="utf-8"))
     assert (tmp_path / f"{run_id}.memory.db").is_file() and stopped["memory"]["store"] == "fresh"
