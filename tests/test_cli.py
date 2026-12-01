@@ -246,6 +246,8 @@ def test_gm_run_repeat_writes_one_run_file_per_run_under_one_batch_id_and_prints
     assert [line.split(":")[0] for line in lines] == ["C01 scripted 1/2", "C01 scripted 2/2", "total C01 scripted"]
     calls = first["usage"]["tool_calls_run"] + second["usage"]["tool_calls_run"]
     assert lines[2].startswith(f"total C01 scripted: 2/2 PASS | tool calls {calls} budgeted, {calls} run |")
+    per_run = f"{first['usage']['tool_calls_budgeted']}, {second['usage']['tool_calls_budgeted']}"
+    assert f"| budgeted tool calls per run {per_run}, scripted {first['usage']['tool_calls_budgeted']} |" in lines[2]
     assert "list prices" in lines[2] and first["batch_id"] in lines[2]
 
 
@@ -698,3 +700,48 @@ def test_a_scripted_run_is_graded_against_every_check_whatever_its_since_tag(
 def test_gm_resume_without_a_saved_world_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["resume", "C07a-scripted-missing"], runs_dir=tmp_path) == 2
     assert "C07a-scripted-missing" in capsys.readouterr().err
+
+
+# Scripted reference counts ------------------------------------------------------------------------------
+
+
+def test_the_scripted_count_is_what_a_scripted_run_file_records_as_budgeted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["run", "C09b", "--agent", "scripted"], runs_dir=tmp_path)
+    usage = run_file(tmp_path)["usage"]
+
+    # C09b's reference goes through the harness, which budgets calls the simulator never runs.
+    assert usage["tool_calls_budgeted"] > usage["tool_calls_run"]
+    assert cli.scripted_tool_calls("C09b") == usage["tool_calls_budgeted"]
+
+
+def test_the_scripted_count_of_an_interrupted_case_covers_the_resumed_part(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = stopped_c07(tmp_path, capsys)
+    cli.main(["resume", run_id], runs_dir=tmp_path)
+
+    assert cli.scripted_tool_calls("C07a") == resumed_record(tmp_path, run_id)["usage"]["tool_calls_budgeted"]
+
+
+def test_every_runnable_case_has_a_scripted_count() -> None:
+    # A folder holding only base.yaml is a variant family's shared world, never run on its own.
+    runnable = sorted(path.parent.name for path in (runner.REPO_ROOT / "cases").glob("*/scenario.yaml"))
+
+    counts = {case: cli.scripted_tool_calls(case) for case in runnable}
+
+    assert "C07a" in runnable and "C04" not in runnable
+    assert [case for case, count in counts.items() if count is None] == []
+
+
+def test_a_case_without_a_scripted_run_or_whose_scripted_run_fails_has_no_scripted_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert cli.scripted_tool_calls("C99") is None
+
+    async def gives_up(ctx: Any) -> None:
+        return None
+
+    monkeypatch.setattr(c07, "correct", gives_up)
+    assert cli.scripted_tool_calls("C07a") is None

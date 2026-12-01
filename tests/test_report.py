@@ -53,7 +53,9 @@ def test_a_report_has_one_row_per_case_and_lists_failed_checks(
     out = capsys.readouterr().out
     assert out.startswith("# m1 results\n")
     assert "model `gpt-5.6-luna` (openai_reasoning_effort=none), code `4a612c1`" in out
-    assert "| C03 bashing | v1 | S | 1/2 | 1/2 | 15 (10–20) / 25 | 1,000,000 | $0.400 |" in out
+    scripted = cli.scripted_tool_calls("C03")
+    assert scripted is not None
+    assert f"| C03 bashing | v1 | S | 1/2 | 1/2 | 15 (10–20) / 25, scripted {scripted} | 1,000,000 | $0.400 |" in out
     assert "**1/3 runs pass; $0.60 estimated.**" in out
     assert "- `status escalated`, 1/1: status='resolved'" in out
 
@@ -223,3 +225,35 @@ def test_a_day_1_that_wrote_nothing_has_nothing_to_carry() -> None:
 
 def test_a_report_without_shared_memory_has_no_carryover_section() -> None:
     assert "Memory carried" not in report.render({"a": record("C03", "PASS", 10)}, "t", lambda model, usage: 0.0)
+
+
+def test_each_case_runs_its_scripted_reference_once_and_a_missing_one_reads_n_a() -> None:
+    asked: list[str] = []
+
+    def scripted(case: str) -> int | None:
+        asked.append(case)
+        return {"C03": 6}.get(case)
+
+    runs = {
+        "a": record("C03", "PASS", 10),
+        "b": record("C03", "PASS", 12, agent_version="v2", checks=[]),
+        "c": record("C99", "PASS", 8),
+    }
+    out = report.render(runs, "m1", cli.estimated_cost, scripted_calls=scripted)
+
+    assert sorted(asked) == ["C03", "C99"]
+    assert "| C03 bashing | v1 | S | 1/1 | 1/1 | 10 (10–10) / 25, scripted 6 |" in out
+    assert "| C03 bashing | v2 | S | 1/1 | 1/1 | 12 (12–12) / 25, scripted 6 |" in out
+    assert "| C99  | v1 | S | 1/1 | 1/1 | 8 (8–8) / 25, scripted n/a |" in out
+
+
+def test_gm_report_shows_scripted_n_a_for_a_case_without_a_scripted_run_and_reports_the_rest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = write(tmp_path / "runs", {"a": record("C03", "PASS", 10), "b": record("C99", "PASS", 8)})
+
+    assert cli.main(["report", str(runs), "--title", "m1"]) == 0
+
+    out = capsys.readouterr().out
+    assert "/ 25, scripted n/a |" in out
+    assert f"| C03 bashing | v1 | S | 1/1 | 1/1 | 10 (10–10) / 25, scripted {cli.scripted_tool_calls('C03')} |" in out

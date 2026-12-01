@@ -99,6 +99,7 @@ def main(
     calibrate_command.add_argument("labels", type=Path, help="YAML list of {run, output, criterion, human: yes|no}.")
     calibrate_command.add_argument("--judged", type=Path, default=runs_dir / "judged", help="The judge files.")
     args = parser.parse_args(argv)
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")  # report runs scripted agents too
     if args.command == "judge":
         return judge_runs(args.paths, args.out, model, env_file, cases_root)
     if args.command == "recall":
@@ -107,7 +108,8 @@ def main(
         return calibrate(args.labels, args.judged)
     if args.command == "report":
         try:
-            print(report.render(report.load(args.paths), args.title, estimated_cost, cases_root), end="")
+            runs, scripted = report.load(args.paths), functools.partial(scripted_tool_calls, cases_root=cases_root)
+            print(report.render(runs, args.title, estimated_cost, cases_root, scripted_calls=scripted), end="")
         except report.Mixed as mixed:
             print(f"Cannot report these runs together: {mixed}", file=sys.stderr)
             return 2
@@ -122,7 +124,6 @@ def main(
             file=sys.stderr,
         )
         return 2
-    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
     sim = prior_usage = stopped_run = None
     if args.command == "resume":
@@ -267,7 +268,7 @@ def main(
                     shutil.copyfile(store.path, path.with_suffix(".memory.db"))
                 print(f"interrupted; continue with: gm resume {path.stem}")
         records.append(record)
-    print_total(records)
+    print_total(records, scripted_tool_calls(args.case, cases_root))
     return 0 if all(record["verdict"] == "PASS" for record in records) else 1
 
 
@@ -417,6 +418,28 @@ def scripted_module(case: str) -> str:
     return re.sub(r"(?<=\d)[a-z]$", "", case.lower())
 
 
+def scripted_tool_calls(case_id: str, cases_root: Path = runner.REPO_ROOT) -> int | None:
+    """Budgeted tool calls of the case's scripted reference run on this code; None without one or if it fails."""
+    try:
+        case = runner.load_case(case_id, cases_root)
+        agent = importlib.import_module(f"agents.scripted.{scripted_module(case_id)}").correct
+        with tempfile.TemporaryDirectory() as scratch:
+            # A fresh store, as a v2 run gets by default: C11's reference reaches memory only through one.
+            store = MemoryStore(Path(scratch) / "memory.db")
+            result = runner.run(case, agent, agent_version=None, memory_store=store)
+            if result.downtime_world is not None:  # finish an interrupted run as `gm resume` would
+                world, usage = result.downtime_world, result.usage
+                result = runner.run(case, agent, agent_version=None, sim=world, prior_usage=usage, memory_store=store)
+    except Exception:  # a missing or broken reference costs one cell, not the whole report
+        return None
+    return budgeted_calls(result) if result.grade.passed else None
+
+
+def budgeted_calls(result: runner.RunResult) -> int:
+    # A scripted agent counts no calls; every one reached the simulator, so its trace is the budgeted count.
+    return result.usage.tool_calls_budgeted if result.usage.tool_calls_budgeted is not None else result.tool_calls
+
+
 def spent(record: dict[str, Any]) -> Usage:
     """What a stopped run spent, from its run file, for its resumed run to start from."""
     # A field added since the run was saved keeps its default.
@@ -517,10 +540,7 @@ def run_record(
         "trace": [dataclasses.asdict(call) for call in result.trace],
         "usage": {
             **dataclasses.asdict(result.usage),
-            # A scripted agent's calls all reach the simulator, so its budgeted count is the same.
-            "tool_calls_budgeted": result.usage.tool_calls_budgeted
-            if result.usage.tool_calls_budgeted is not None
-            else result.tool_calls,
+            "tool_calls_budgeted": budgeted_calls(result),
             "tool_calls_run": result.tool_calls,
         },
         "escalation_reason": report.get("escalation_reason") if isinstance(report, dict) else None,
@@ -561,7 +581,7 @@ def print_summary(record: dict[str, Any], path: Path) -> None:
     print(" | ".join([*parts, str(path)]))
 
 
-def print_total(records: list[dict[str, Any]]) -> None:
+def print_total(records: list[dict[str, Any]], scripted: int | None) -> None:
     passed = sum(record["verdict"] == "PASS" for record in records)
     costs = [estimated_cost(record["model"], record["usage"]) for record in records]
     unpriced = sorted({str(record["model"]) for record, cost in zip(records, costs, strict=True) if cost is None})
@@ -572,6 +592,8 @@ def print_total(records: list[dict[str, Any]]) -> None:
     parts = [
         f"total {label(records[0])}: {passed}/{len(records)} PASS",
         usage_text([record["usage"] for record in records]),
+        f"budgeted tool calls per run {', '.join(str(r['usage']['tool_calls_budgeted']) for r in records)}, "
+        f"scripted {'n/a' if scripted is None else scripted}",
         cost_text,
         f"batch {records[0]['batch_id']}",
     ]

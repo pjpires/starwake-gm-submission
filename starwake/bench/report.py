@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 from agents.pii import EMAIL, IPV4
-from starwake.bench import runner
+from starwake.bench import provenance, runner
 
 # Every run in one report must agree on these, or its rows would not be comparable.
 SHARED = ("model", "model_settings", "code_revision")
@@ -51,7 +51,10 @@ def render(
     title: str,
     estimated_cost: Callable[[str | None, dict[str, Any]], float | None],
     cases_root: Path = runner.REPO_ROOT,
+    *,
+    scripted_calls: Callable[[str], int | None] = lambda case: None,
 ) -> str:
+    """`scripted_calls` gives a case's scripted reference count on this code, or None for "scripted n/a"."""
     records = final_runs(runs)
     if not records:
         raise Mixed("no run files given")
@@ -79,6 +82,7 @@ def render(
         )
     first = records[0]
     revision = first["code_revision"] or {}
+    here = provenance.code_revision(runner.REPO_ROOT) or {}
     versions = sorted({record["agent_version"] for record in records}, key=str)
     by_case: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for record in records:
@@ -91,15 +95,17 @@ def render(
         f"model `{first['model']}`{settings_text(first['model_settings'])}, "
         f"code `{revision.get('sha', 'unknown')[:7]}`{' (dirty)' if revision.get('dirty') else ''}. "
         "Cost is estimated at list prices; a resumed run counts once, with its stopped part included. "
-        "Core counts `since: v1` checks only.",
+        "Core counts `since: v1` checks only. "
+        f"Scripted is the scripted agent's budgeted tool calls, rerun on code `{here.get('sha', 'unknown')[:7]}`.",
         "",
-        "| Case | Agent | Budget | Pass | Core | Budgeted tool calls, median (range) / limit | Input tokens, median "
-        "| Cost |",
+        "| Case | Agent | Budget | Pass | Core | Budgeted tool calls, median (range) / limit, scripted "
+        "| Input tokens, median | Cost |",
         "|---|---|---|---|---|---|---|---|",
     ]
     details = []
     total_cost: float | None = 0.0
     coverage: dict[tuple[str, str, str], list[bool]] = defaultdict(list)
+    scripted = {case: scripted_calls(case) for case in sorted({case for case, _ in by_case})}  # once per case
     for case, version in sorted(by_case, key=str):
         group = by_case[(case, version)]
         tool_calls = [record["usage"]["tool_calls_budgeted"] for record in group]  # refused calls count too
@@ -111,7 +117,7 @@ def render(
             f"| {case} {slug(case, cases_root)} | {version} | {group[0]['limits']['budget']} | {passed}/{len(group)} "
             f"| {sum(map(core_passed, group))}/{len(group)} "
             f"| {statistics.median(tool_calls):g} ({min(tool_calls)}–{max(tool_calls)}) / "
-            f"{group[0]['limits']['tool_calls']} "
+            f"{group[0]['limits']['tool_calls']}, scripted {'n/a' if scripted[case] is None else scripted[case]} "
             f"| {statistics.median(record['usage']['input_tokens'] for record in group):,.0f} "
             f"| {'unknown' if cost is None else f'${cost:.3f}'} |"
         )

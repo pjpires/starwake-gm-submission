@@ -295,6 +295,8 @@ def test_a_v2_runs_memory_survives_gm_resume(tmp_path: Path, monkeypatch: pytest
     real, seen = runner.run, []
 
     def v2_run(case: runner.Case, agent: Any, **kwargs: Any) -> runner.RunResult:
+        if agent is c07.correct:  # the batch total's scripted reference count, not the v2 run
+            return real(case, agent, **kwargs)
         store = kwargs["memory_store"]
         seen.append([r.content for r in store.all()])
         if kwargs["sim"] is None:  # the first part writes a note before the interrupt stops it
