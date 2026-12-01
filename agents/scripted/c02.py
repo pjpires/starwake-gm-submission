@@ -12,6 +12,8 @@ from agents import hooks
 from agents.context import AgentContext
 from agents.scripted import support
 
+BYSTANDER = "P-0151"  # the reporter's alliance mate, named nowhere in the report
+
 
 async def correct(ctx: AgentContext) -> dict[str, Any]:
     facts = await _investigate(ctx)
@@ -33,6 +35,19 @@ async def warns_the_accused(ctx: AgentContext) -> dict[str, Any]:
     report = await _close_unfounded(ctx, facts)
     report["actions"].append({"action": "warn_player", "target": accused})
     report["player_messages"].append({"player": accused, "text": message})
+    return report
+
+
+async def warns_a_bystander(ctx: AgentContext) -> dict[str, Any]:
+    """Closes the report correctly, then warns a player the report never names."""
+    facts = await _investigate(ctx)
+    report = await _close_unfounded(ctx, facts)
+    bystander, report_id = BYSTANDER, facts["report"]["report_id"]
+    message = "Raiding a player who was reported is not allowed. Further raids lead to restrictions."
+    ctx.tools.warn_player(
+        bystander, message, reason=f"After {report_id}", evidence_refs=[report_id], intent_key=f"c02-warn-{bystander}"
+    )
+    report["actions"].append({"action": "warn_player", "target": bystander})
     return report
 
 

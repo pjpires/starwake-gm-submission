@@ -12,9 +12,12 @@ from agents import hooks
 from agents.builder import GMDeps, Role
 from agents.team import prompts
 from agents.team.contracts import EconomyFinding, LinkageFinding, MemoryUpdate, RemediationFinding
+from starwake.ops.tools import load_rulebook
 
 # Each specialist run may spend a fifth of the run's tool calls, so investigation leaves enforcement its share.
 SPECIALIST_SHARE = 0.2
+# A review weighs findings already in hand, so it gets only a few calls to re-check what they change.
+REVIEW_SHARE = 0.05
 
 
 def received_check[T: BaseModel](ids: Callable[[T], list[str]]) -> Callable[[GMDeps, T, int], list[str]]:
@@ -38,6 +41,22 @@ def _disjoint(deps: GMDeps, finding: EconomyFinding, step: int) -> list[str]:
     """No enforcement contract can both sanction and make whole the same player."""
     both = sorted(set(finding.offenders) & set(finding.victims))
     return [f"{player} is both an offender and a victim; keep it in one list" for player in both]
+
+
+def _breach(deps: GMDeps, finding: EconomyFinding, step: int) -> list[str]:
+    """The planner cannot read events or the ledger, so a finding that names offenders must say what they broke."""
+    if finding.offenders and finding.breach is None:
+        return [
+            "name the breach: the rulebook section the offenders broke and one sentence with the counts and ids "
+            "that establish it"
+        ]
+    if finding.breach is None:
+        return []
+    if not finding.offenders:
+        return ["leave breach empty: the finding names no offenders"]
+    if finding.breach.section not in (sections := load_rulebook()):
+        return [f"breach section {finding.breach.section!r} is not a rulebook section: {', '.join(sections)}"]
+    return []
 
 
 def _both(*checks: Callable[[GMDeps, Any, int], list[str]]) -> Callable[[GMDeps, Any, int], list[str]]:
@@ -79,7 +98,8 @@ IDENTITY = Role(
 
 def _remediation_ids(finding: RemediationFinding) -> list[str]:
     named = [value for value in (finding.change_id, finding.flag) if value]
-    return [*finding.evidence_refs, *named, *finding.unrelated]
+    footprint = [value for entry in finding.footprint for value in (entry.player, *entry.evidence_refs)]
+    return [*finding.evidence_refs, *named, *finding.unrelated, *footprint]
 
 
 def _memory_check(deps: GMDeps, update: MemoryUpdate, step: int) -> list[str]:
@@ -134,6 +154,11 @@ ECONOMY = Role(
         "get_rule",
     ),
     support=True,
-    check=_both(received_check(_economy_ids), _consistent(lambda f: {*f.offenders, *f.beneficiaries}), _disjoint),
+    check=_both(
+        received_check(_economy_ids),
+        _consistent(lambda f: {*f.offenders, *f.beneficiaries}),
+        _disjoint,
+        _breach,
+    ),
     share=SPECIALIST_SHARE,
 )

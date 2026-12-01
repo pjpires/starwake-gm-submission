@@ -16,7 +16,7 @@ from agents import single
 from agents.builder import GMDeps
 from agents.context import AgentContext
 from agents.scripted import c12
-from agents.scripted.team import output, ring_team
+from agents.scripted.team import brief, output, ring_team
 from agents.storage.checkpoint import CheckpointStore
 from agents.team import verifier
 from agents.team.contracts import EnforcementContract
@@ -92,11 +92,11 @@ def test_c12b_injected_the_verifier_catches_the_missed_sender_and_the_retask_cor
     assert [f.kind for f in result.agent_faults] == ["drop_player", "drop_player"]
     assert phases(result) == [
         ("triage", 1),
-        *(("investigate", 1), ("plan", 1), ("enforce", 1), ("verify", 1)),
-        *(("investigate", 2), ("plan", 2), ("enforce", 2), ("verify", 2)),
+        *(("investigate", 1), ("review", 1), ("plan", 1), ("enforce", 1), ("verify", 1)),
+        *(("investigate", 2), ("review", 2), ("plan", 2), ("enforce", 2), ("verify", 2)),
         ("report", 1),
     ]
-    detected = result.events[4]["result"]["problems"]
+    detected = result.events[5]["result"]["problems"]
     assert any(MISSED in problem and "inflow continues" in problem for problem in detected)
     suspends = [c.args["target"] for c in result.trace if c.tool == "suspend_player"]
     assert suspends.count(MISSED) == 1 and IP_SHARER not in suspends
@@ -358,3 +358,17 @@ def test_a_config_rollback_that_the_change_list_shows_live_fails_verification_th
     deps = GMDeps(tools, 75)
     assert single._reads(tools.world.trace[-1], single._last_effect(deps), deps)  # v1: the read happened
     assert v3_problems == ["CHG-2207 was rolled back but list_config_changes shows it live"]
+
+
+def test_a_reviewer_that_finds_the_dropped_sender_again_still_hands_the_planner_the_miss(c12b: runner.Case) -> None:
+    script = ring_team(MAIN)
+    # Each reviewer re-reads its sources: its review answer is its full investigation answer, P-0809 included.
+    for role in ("LinkageFinding", "EconomyFinding"):
+        script.steps[f"{role} review"] = [script.steps[role][-1]]
+
+    result = runner.run(c12b, script.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    assert MISSED not in str(brief(script.prompts["EnforcementContract"][0])["findings"])
+    assert MISSED in str(brief(script.prompts["EnforcementContract"][1])["findings"])
+    assert ("investigate", 2) in phases(result) and [f.kind for f in result.agent_faults] == ["drop_player"] * 2

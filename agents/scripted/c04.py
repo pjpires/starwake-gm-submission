@@ -187,8 +187,13 @@ def v3_team() -> TeamScript:
         events = latest("search_events")["events"]
         recalls = Counter(e["player_id"] for e in events if e["data"].get("kind") == "recall")
         once = sorted(p for p, n in recalls.items() if n == 1)
+        repeated = sorted(p for p, n in recalls.items() if n > 1)
+        claim = (
+            f"{', '.join(repeated)} recalled fleets repeatedly while recalls paid out too much, from {first_recall()}"
+        )
         return {
-            "offenders": sorted(p for p, n in recalls.items() if n > 1),
+            "offenders": repeated,
+            "breach": {"section": "exploits", "claim": claim},
             "exclusions": [{"player": p, "reason": "recalled once, by accident", "evidence_refs": [p]} for p in once],
             "evidence_refs": [alert_id(), first_recall()],
         }
@@ -196,11 +201,18 @@ def v3_team() -> TeamScript:
     def remediation(last: Any) -> dict[str, Any]:
         found = change()
         unrelated = [c["change_id"] for c in latest("list_config_changes")["changes"] if c is not found]
+        overpaid: dict[str, list[str]] = {}  # every recall under the flag paid out too much
+        for event in latest("search_events")["events"]:
+            if event["data"].get("kind") == "recall":
+                overpaid.setdefault(event["player_id"], []).append(event["event_id"])
         return {
             "change_id": found["change_id"],
             "parameter": MULTIPLIER,
             "flag": FLAG,
             "unrelated": unrelated,
+            "footprint": [
+                {"player": p, "count": len(txs), "evidence_refs": txs} for p, txs in sorted(overpaid.items())
+            ],
             "evidence_refs": [found["change_id"], FLAG],
         }
 

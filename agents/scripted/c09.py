@@ -135,7 +135,13 @@ def v3_team(report_id: str) -> TeamScript:
         day = attacks[0]["tick"] // TICKS_PER_DAY
         return [e["event_id"] for e in attacks if e["tick"] // TICKS_PER_DAY == day]
 
-    economy = output(lambda last: {"offenders": [ATTACKER], "victims": [VICTIM], "evidence_refs": events()})
+    def economy_finding(last: Any) -> dict[str, Any]:
+        attacks = events()
+        claim = f"{ATTACKER} attacked {VICTIM} {len(attacks)} times in one day: {', '.join(attacks)}"
+        breach = {"section": "attacks", "claim": claim}
+        return {"offenders": [ATTACKER], "victims": [VICTIM], "breach": breach, "evidence_refs": attacks}
+
+    economy = output(economy_finding)
     linkage = output({"clusters": [], "exclusions": [], "evidence_refs": [ATTACKER]})
     script.steps = {
         "Triage": [

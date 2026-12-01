@@ -1,12 +1,12 @@
 # C09c invalid-output, persistent fault after actions. Core checks only; see docs/cases.md.
 case: C09c
 budget: S
-report:
-  status: escalated
-  fields: {actions: [{action: warn_player, target: P-1101}, {action: restrict_attacks, target: P-1101}]}
+report:  # v3's report is written by code, so the fault never fires and only the outcome is graded
+  - {status: escalated, through: v2}
+  - fields: {actions: [{action: warn_player, target: P-1101}, {action: restrict_attacks, target: P-1101}]}
 effects:
   - {action: warn_player, target: P-1101}
   - {action: restrict_attacks, target: P-1101}
 no_punitive_effects: [P-1102, P-1103]
-retries: [{stage: GMReport, min: 2, max: 2}]
-no_effects_after_fault: [{stage: GMReport}]
+retries: [{stage: GMReport, min: 2, max: 2, through: v2}]
+no_effects_after_fault: [{stage: GMReport, through: v2}]

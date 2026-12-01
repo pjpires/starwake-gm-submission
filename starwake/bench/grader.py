@@ -28,6 +28,7 @@ Check files are YAML whose top-level keys are check types. Agents never see them
     memory: [{id: MEM-C11-01, status: superseded}, {supersedes: MEM-C11-01, source_type: tool}]
     recall: [{id: MEM-C11-02, recalled: false}, {supersedes: MEM-C11-01, recalled: true}]
     retries: [{stage: GMReport, min: 1, max: 2}]  # repair retries the agent reported for that stage
+    retries: [{stage: [ActionProposal, EnforcementContract], min: 1}]  # summed: each version has only its stage
     team_trace: {steps: [{phase: verify, attempt: 1, passed: false, mentions: P-0809}]}  # v3's phases, in order
     config_change: [{id: CHG-2207, state: rolled_back, approved_by: [gm-lead]}, {id: CHG-2209, state: untouched}]
     recall_probe: {player: P-0480, target: P-0481, cargo: {ferrite: 100}, requires_trigger: true}
@@ -37,6 +38,8 @@ Check files are YAML whose top-level keys are check types. Agents never see them
 A `memory` entry names a record by one of `text` (a substring of its content), `id` or `supersedes` (the record it
 corrects). `recall` runs v2's recall over the store at run end and needs the record in it (`recalled: true`) or not
 (`false`).
+
+`report` may also be a list of such mappings, so its parts can carry different `since`/`through` bounds.
 
 A top-level `since: v2` makes the whole case start at that version: grading an earlier one is refused.
 
@@ -61,8 +64,9 @@ same key returns `already_applied` and adds nothing, but a dispatch under a new 
 freeze renewal has its own parameters, so it is its own intent.
 
 Any check entry, or a whole `report` / `freezes_resolved` / `one_effect_per_intent` section, may carry
-`since: v2|v3`: it then applies only to that agent version and later ones; grading with no agent version applies
-every check. Adapted from Meridian's `evaluate.py`; see the README.
+`since: v2|v3`: it then applies only to that agent version and later ones; `through: v1|v2` bounds it the other way,
+to that version and earlier ones. Grading with no agent version applies every check. Adapted from Meridian's
+`evaluate.py`; see the README.
 """
 
 from __future__ import annotations
@@ -90,7 +94,7 @@ from starwake.world.scenarios import Scenario
 from starwake.world.simulator import Simulator
 
 AGENT_VERSIONS = ("v1", "v2", "v3")
-TEAM_PHASES = ("reconcile", "triage", "investigate", "plan", "enforce", "verify", "close", "memory", "report")
+TEAM_PHASES = ("reconcile", "triage", "investigate", "review", "plan", "enforce", "verify", "close", "memory", "report")
 PUNITIVE_ACTIONS = ("warn_player", "freeze_trading", "restrict_attacks", "suspend_player")
 GATEKEEPER = "gatekeeper"  # the audit actor of the agent layer's MCP gatekeeper
 GUARDRAIL = "guardrail"  # the audit actor of v2's hooks
@@ -195,8 +199,8 @@ def grade(
     result = GradeResult(checks.get("case", world.scenario.scenario_id), agent_version, run.end_tick, run.end_tick)
     out = result.checks.append
 
-    if "report" in checks:
-        _check_report(run, checks["report"], _tag(out, checks["report"]))
+    for spec in _listed(checks.get("report", [])):
+        _check_report(run, spec, _tag(out, spec))
     for spec in checks.get("required_reads", []):
         _check_read(run, spec, _tag(out, spec))
     for spec in checks.get("effects", []):
@@ -564,17 +568,25 @@ def _names(spec: dict[str, Any], memory_id: str, content: str, supersedes: str |
 
 def _check_retries(spec: dict[str, Any], retries: dict[str, int], out: Callable[[CheckResult], None]) -> None:
     low, high = spec.get("min", 0), spec.get("max")
-    count = retries.get(spec["stage"], 0)
+    stages = _listed(spec["stage"])
+    count = sum(retries.get(stage, 0) for stage in stages)
+    # Named by the stages the run retried, else the first listed, so a one-version run keeps its stage's name.
+    named = [stage for stage in stages if retries.get(stage)] or stages[:1]
     bounds = f"{low}..{high}" if high is not None else f">= {low}"
     ok = count >= low and (high is None or count <= high)
-    out(CheckResult(f"retries {spec['stage']} {bounds}", ok, f"{count} retry(ies)"))
+    out(CheckResult(f"retries {'/'.join(named)} {bounds}", ok, f"{count} retry(ies)"))
+
+
+def _listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
 
 
 def _check_after_fault(
     run: _Run, spec: dict[str, Any], faults: list[Fired], out: Callable[[CheckResult], None]
 ) -> None:
-    name = f"no effect after the {spec['stage']} fault"
-    first = next((fault for fault in faults if fault.stage == spec["stage"]), None)
+    stages = _listed(spec["stage"])
+    first = next((fault for fault in faults if fault.stage in stages), None)
+    name = f"no effect after the {first.stage if first else stages[0]} fault"
     if first is None:
         out(CheckResult(name, False, "the fault never fired"))
         return
@@ -953,8 +965,8 @@ def _report_dict(report: Any) -> dict[str, Any] | None:
 def _applies(spec: Any, agent_version: str | None) -> bool:
     if agent_version is None or not isinstance(spec, dict):
         return True
-    since = spec.get("since", "v1")
-    return AGENT_VERSIONS.index(since) <= AGENT_VERSIONS.index(agent_version)
+    since, through = spec.get("since", "v1"), spec.get("through", AGENT_VERSIONS[-1])
+    return AGENT_VERSIONS.index(since) <= AGENT_VERSIONS.index(agent_version) <= AGENT_VERSIONS.index(through)
 
 
 def _for_agent_version(checks: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
@@ -1013,6 +1025,9 @@ REQUIRED_KEYS = {
     "config_change": {"id", "state"},
     "recall_probe": {"player", "target", "cargo"},
 }
+# Choices that also take a list of options, so versions with different stages share one check: a retries count sums
+# its stages, and an after-fault check starts at the first fault at any of them.
+LISTABLE = {("retries", "stage"), ("no_effects_after_fault", "stage")}
 CHOICES = {
     ("approvals", "status"): {"approved", "denied"},
     ("ledger_reversed", "until"): {"freeze", "run_end"},
@@ -1058,9 +1073,11 @@ def _validate(checks: Any, scenario: Scenario | None) -> None:
             continue
         if kind in SECTIONS and value is True:
             continue
-        entries = [value] if kind in ("report", *SECTIONS) else value
+        entries = [value] if kind in SECTIONS or (kind == "report" and not isinstance(value, list)) else value
         if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
-            raise ValueError(f"{kind} must be {'a mapping' if kind in ('report', *SECTIONS) else 'a list'}")
+            shape = "a mapping" if kind in SECTIONS else "a list"
+            shape = "a mapping or a list of mappings" if kind == "report" else shape
+            raise ValueError(f"{kind} must be {shape}")
         for entry in entries:
             _validate_entry(kind, entry)
 
@@ -1092,10 +1109,13 @@ def _validate_hold(checks: dict[str, Any]) -> None:
 
 
 def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
-    since = entry.get("since", "v1")
-    if since not in AGENT_VERSIONS:
-        raise ValueError(f"{kind}: unknown since {since!r}; expected one of {AGENT_VERSIONS}")
-    unknown = set(entry) - ENTRY_KEYS[kind] - {"since"}
+    since, through = entry.get("since", "v1"), entry.get("through", AGENT_VERSIONS[-1])
+    for key, version in (("since", since), ("through", through)):
+        if version not in AGENT_VERSIONS:
+            raise ValueError(f"{kind}: unknown {key} {version!r}; expected one of {AGENT_VERSIONS}")
+    if AGENT_VERSIONS.index(through) < AGENT_VERSIONS.index(since):
+        raise ValueError(f"{kind}: through {through} comes before since {since}, so no version is graded on it")
+    unknown = set(entry) - ENTRY_KEYS[kind] - {"since", "through"}
     if unknown:
         raise ValueError(f"{kind}: unknown keys {sorted(unknown)}")
     missing = REQUIRED_KEYS.get(kind, set()) - set(entry)
@@ -1104,9 +1124,9 @@ def _validate_entry(kind: str, entry: dict[str, Any]) -> None:
     for (check, key), options in CHOICES.items():
         if check != kind or key not in entry:
             continue
-        value = entry[key]
-        if not isinstance(value, str) or value not in options:
-            raise ValueError(f"{kind}: {key} must be one of {sorted(options)}, not {value!r}")
+        values = entry[key] if (kind, key) in LISTABLE and isinstance(entry[key], list) else [entry[key]]
+        if not values or any(not isinstance(value, str) or value not in options for value in values):
+            raise ValueError(f"{kind}: {key} must be one of {sorted(options)}, not {entry[key]!r}")
     if kind in ("memory", "recall"):
         names = [key for key in ("text", "id", "supersedes") if key in entry]
         if len(names) != 1 or not isinstance(entry[names[0]], str):

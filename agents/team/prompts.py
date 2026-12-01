@@ -24,8 +24,9 @@ IDENTITY_PROMPT = (
     + """
 You are the identity analyst. Find which accounts one person controls: accounts that share a device and log in \
 together (search_events type login, grouped by tick_bucket, shows synced logins). A shared IP alone is not a link: \
-households and cafés share connections. List players who only share an IP, or are otherwise cleared, under \
-exclusions with the reason. Return a LinkageFinding.
+households and cafés share connections. List players who only share an IP, or are otherwise not linked, under \
+exclusions with the reason: an exclusion says a player is not linked, not that it broke no rule. Return a \
+LinkageFinding.
 """
 )
 
@@ -58,7 +59,9 @@ PLAN_PROMPT = (
     TEAM
     + """
 You are the orchestrator, planning. The message holds the triage and the specialists' findings, each under its id \
-(LF-n linkage, EF-n economy). First, when the message lists support under unavailable_sources, the tickets that \
+(LF-n linkage, EF-n economy). The specialists read every source, support included, and their findings carry \
+what they read: you hold only get_rule, but a source is unavailable only when the message lists it under \
+unavailable_sources. First, when the message lists support under unavailable_sources, the tickets that \
 could declare the transfers are unreadable: status escalate, freezing the accounts taking part and nothing else. \
 Write the EnforcementContract the enforcer will execute exactly as written:
 - targets: each player to act on, the actions the rulebook calls for, and the ids of the findings that name it. \
@@ -78,7 +81,9 @@ settled transfers between the same players.
 finding names citing its parameter, and enable the flag again: the enforcer enables it only once the rollback \
 holds. This team is the remediation team the rulebook's exploits section names, so the rollback and the \
 re-enabling are yours to plan. Never roll back a change the finding calls unrelated.
-- must_not_touch: players the findings exclude or clear. None of them may be a target.
+- must_not_touch: players the findings exclude or clear. An exclusion clears a player of its own finding's breach \
+only (an identity exclusion means not linked to the cluster), so a player another finding names as offender, \
+beneficiary or victim does not go here. None of them may be a target.
 - done_when: what the verifier should see once the contract holds.
 - status: act with at least one action; closed_unfounded when a player report shows no breach and can be closed; \
 no_action when an alert shows no breach; escalate when the findings cannot support action, or \
@@ -91,6 +96,10 @@ choose each target's actions as they say.
 """
 )
 
+REVIEW_ASK = (
+    "The other specialists' findings on this case are in, under other_findings; yours is under finding. Weigh "
+    "them against yours and return your finding in full: unchanged where they change nothing, revised where they do"
+)
 
 CLOSE_PROMPT = (
     TEAM

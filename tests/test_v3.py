@@ -41,7 +41,7 @@ def test_v3_runs_c01_to_pass_within_the_budget(case: runner.Case, tmp_path: Path
     assert result.grade.passed, failed(result)
     assert result.report.status == "resolved"
     assert result.usage.tool_calls_budgeted == result.tool_calls <= case.limits.tool_calls
-    assert result.usage.model_requests == 10  # 2 triage, 3 identity, 4 economy, 1 plan
+    assert result.usage.model_requests == 12  # 2 triage, 3 identity, 4 economy, 1 review each, 1 plan
 
 
 def test_each_phase_is_checkpointed_in_order(case: runner.Case, tmp_path: Path) -> None:

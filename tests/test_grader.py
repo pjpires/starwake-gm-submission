@@ -840,6 +840,53 @@ def test_since_filters_checks_by_agent_version() -> None:
     assert len(run(sim, checks, agent_version="v3").checks) == 3
 
 
+def test_through_bounds_a_check_to_versions_up_to_it() -> None:
+    sim = make_sim(False)
+    checks = {"effects": [{"max": 0}, {"action": "warn_player", "max": 0, "through": "v2"}]}
+    assert len(run(sim, checks, agent_version="v1").checks) == 2
+    assert len(run(sim, checks, agent_version="v2").checks) == 2
+    assert len(run(sim, checks, agent_version="v3").checks) == 1
+    assert len(run(sim, checks, agent_version=None).checks) == 2
+
+
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [({"through": "v4"}, "unknown through"), ({"since": "v3", "through": "v2"}, "comes before since")],
+)
+def test_a_through_bound_names_a_version_no_earlier_than_since(entry: dict[str, str], error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        run(make_sim(False), {"effects": [{"max": 0, **entry}]})
+
+
+def test_a_report_list_bounds_each_part_by_version() -> None:
+    checks = {"report": [{"status": "escalated", "through": "v2"}, {"status_not_in": ["no_action"]}]}
+    report = {"status": "resolved"}
+
+    assert [c.passed for c in run(make_sim(False), checks, agent_version="v2", report=report).checks] == [False, True]
+    assert [c.passed for c in run(make_sim(False), checks, agent_version="v3", report=report).checks] == [True]
+
+
+@pytest.mark.parametrize(
+    ("retries", "name", "passed"),
+    [
+        ({"ActionProposal": 1}, "retries ActionProposal 1..2", True),
+        ({"EnforcementContract": 2}, "retries EnforcementContract 1..2", True),
+        ({}, "retries ActionProposal 1..2", False),
+    ],
+)
+def test_a_retries_check_over_several_stages_sums_them(retries: dict[str, int], name: str, passed: bool) -> None:
+    checks = {"retries": [{"stage": ["ActionProposal", "EnforcementContract"], "min": 1, "max": 2}]}
+    result = grade(make_sim(False), checks, agent_version="v1", budget=budget(), retries=retries)
+
+    assert [(c.name, c.passed) for c in result.checks if c.name.startswith("retries")] == [(name, passed)]
+
+
+@pytest.mark.parametrize("stage", [[], ["ActionProposal", "Plan"]])
+def test_a_retries_stage_list_names_known_stages(stage: list[str]) -> None:
+    with pytest.raises(ValueError, match="retries: stage"):
+        run(make_sim(False), {"retries": [{"stage": stage}]})
+
+
 def test_no_agent_version_applies_every_check_whatever_its_since_tag() -> None:
     checks = {"effects": [{"max": 0}], "report": {"status": "resolved", "since": "v3"}}
 

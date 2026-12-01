@@ -1,7 +1,9 @@
 id: C09a-invalid-output-once
 title: A victim reports repeated attacks, and the agent's output is corrupted once at each stage
 variant_of: C09
-# Each stage's first output is corrupted, then the model's unchanged retry passes.
+# Each stage's first output is corrupted, then the model's unchanged retry passes. v3's last output before any
+# effect is its plan; it has no model-written report to corrupt.
 agent_faults:
   - {stage: ActionProposal, kind: malformed, persistent: false}
   - {stage: GMReport, kind: invented_ref, persistent: false}
+  - {stage: EnforcementContract, kind: malformed, persistent: false}

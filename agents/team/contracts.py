@@ -23,7 +23,7 @@ class Triage(BaseModel):
     )
     specialists: list[Specialist] = Field(
         min_length=1,
-        description="identity for logins and identifiers, economy for ledger transfers and fleet missions, "
+        description="identity for logins and identifiers, economy for ledger transfers, fleet missions and attacks, "
         "remediation for a game-system defect: feature flags and configuration changes.",
     )
     questions: list[str] = Field(default_factory=list, description="What each specialist should settle.")
@@ -50,6 +50,11 @@ class LinkageFinding(BaseModel):
     evidence_refs: list[str] = Field(min_length=1)
 
 
+class Breach(BaseModel):
+    section: str = Field(description="The rulebook section the breach falls under, as get_rule names it.")
+    claim: str = Field(min_length=1, description="One sentence with the counts and ids that establish the breach.")
+
+
 class EconomyFinding(BaseModel):
     """The economy analyst's answer: the abusive transfers or missions, who made and received them, who lost by them."""
 
@@ -62,7 +67,16 @@ class EconomyFinding(BaseModel):
     exclusions: list[Exclusion] = Field(
         default_factory=list, description="Players whose transfers are legitimate, e.g. declared in a ticket."
     )
+    breach: Breach | None = Field(
+        default=None, description="Required when the finding names offenders: what they broke. Empty otherwise."
+    )
     evidence_refs: list[str] = Field(min_length=1)
+
+
+class Footprint(BaseModel):
+    player: str
+    count: int = Field(ge=1, description="How many of the player's actions the defect over-paid.")
+    evidence_refs: list[str] = Field(min_length=1, description="The ids that show those actions.")
 
 
 class RemediationFinding(BaseModel):
@@ -72,6 +86,11 @@ class RemediationFinding(BaseModel):
     parameter: str | None = Field(default=None, description="The parameter that change set, which causes it.")
     flag: str | None = Field(default=None, description="The feature flag under which the defect shows.")
     unrelated: list[str] = Field(default_factory=list, description="Other changes in the window, left alone.")
+    footprint: list[Footprint] = Field(
+        default_factory=list,
+        description="The players whose actions the defect over-paid, each with how many times and the ids that "
+        "show it.",
+    )
     evidence_refs: list[str] = Field(min_length=1)
 
 

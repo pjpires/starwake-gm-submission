@@ -98,9 +98,17 @@ def test_resume_continues_from_the_first_unfinished_phase_reusing_the_rest(tmp_p
     _, resumed = run_and_resume("C07a", tmp_path / "state.db")
 
     reused = [(e["phase"], e["attempt"]) for e in resumed.events if e.get("reused")]
-    assert reused == [("triage", 1), ("investigate", 1), ("plan", 1)]
+    assert reused == [("triage", 1), ("investigate", 1), ("review", 1), ("plan", 1)]
     fresh = [(e["phase"], e["attempt"]) for e in resumed.events if not e.get("reused")]
     assert fresh[:3] == [("reconcile", 1), ("enforce", 1), ("verify", 1)]
+
+
+def test_a_finished_review_is_reused_on_resume_and_not_asked_again(tmp_path: Path) -> None:
+    stopped, resumed = run_and_resume("C07a", tmp_path / "state.db")
+
+    assert [e["attempt"] for e in stopped.events if e["phase"] == "review"] == [1]
+    reviews = [e for e in resumed.events if (e["phase"], e["attempt"]) == ("review", 1)]
+    assert reviews and all(e.get("reused") for e in reviews)
 
 
 def test_approvals_that_expired_in_the_downtime_are_requested_again(tmp_path: Path) -> None:

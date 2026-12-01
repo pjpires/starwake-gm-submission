@@ -1,8 +1,9 @@
 """v3: v2 plus the team. A Python state machine runs the phases; models only fill typed contracts.
 
-    triage -> investigate -> plan -> enforce -> verify -> report
+    triage -> investigate -> review -> plan -> enforce -> verify -> report
 
-A plan that finds a player report unfounded closes it instead of enforcing (plan -> close -> report), and a run with a
+In review, the identity and economy analysts each read the others' findings once and confirm or revise their own. A
+plan that finds a player report unfounded closes it instead of enforcing (plan -> close -> report), and a run with a
 memory store keeps the team's notes before reporting (-> memory -> report).
 
 The orchestrator model returns `Triage` and `EnforcementContract`; the identity and economy specialists return
@@ -14,6 +15,7 @@ resumed run continues from the first unfinished phase with the stored results.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -40,7 +42,7 @@ from starwake.ops.executor import DISPATCHED
 
 DONE = (*DISPATCHED, "already_applied")
 
-PHASES = ("triage", "investigate", "plan", "enforce", "verify", "report")
+PHASES = ("triage", "investigate", "review", "plan", "enforce", "verify", "report")
 ATTEMPTS = 2  # the first failed verification re-tasks investigation; the second ends escalated
 
 
@@ -130,6 +132,9 @@ class Orchestrator:
             findings.update(
                 await self._phase("investigate", attempt, self._investigate, triage, attempt, hint, findings)
             )
+            findings.update(await self._phase("review", attempt, self._review, triage, attempt, findings))
+            if self.team.ctx.faults is not None:
+                self.team.ctx.faults.findings_handed_on()
             contract = EnforcementContract(
                 **await self._phase("plan", attempt, self._plan, triage, findings, contracts, hint)
             )
@@ -221,6 +226,26 @@ class Orchestrator:
             remediation = await self.team.ask(roles.REMEDIATION, f"{ask}:\n{brief}")
             findings[f"RF-{attempt}"] = remediation.model_dump(mode="json")
         return findings
+
+    async def _review(self, triage: Triage, attempt: int, findings: dict[str, Any]) -> dict[str, Any]:
+        """Specialists investigate apart, so the identity and economy analysts each weigh the others' findings once,
+        whatever their own found; a revision replaces its finding under the same id."""
+        current = {k: v for k, v in findings.items() if k.endswith(f"-{attempt}")}
+        revised: dict[str, Any] = {}
+        for finding_id, finding in current.items():
+            role = REVIEWERS.get(finding_id.split("-", 1)[0])
+            others = {k: v for k, v in current.items() if k != finding_id}
+            if role is None or not others:
+                continue
+            case = {
+                "trigger": self.team.ctx.trigger,
+                "triage": triage.model_dump(),
+                "finding": finding,
+                "other_findings": others,
+            }
+            answer = await self.team.ask(role, f"{prompts.REVIEW_ASK}:\n{json.dumps(case, sort_keys=True)}")
+            revised[finding_id] = answer.model_dump(mode="json")
+        return revised
 
     async def _plan(
         self, triage: Triage, findings: dict[str, Any], earlier: list[EnforcementContract], hint: list[str]
@@ -390,6 +415,12 @@ def _finding_refs(findings: dict[str, Any]) -> dict[str, list[str]]:
     return refs
 
 
+REVIEWERS: dict[str, Role] = {
+    prefix: dataclasses.replace(role, share=roles.REVIEW_SHARE)
+    for prefix, role in (("LF", roles.IDENTITY), ("EF", roles.ECONOMY))
+}
+
+
 def _enforces(contract: EnforcementContract) -> bool:
     """An escalating contract with targets still freezes them, to contain while a person takes over."""
     return contract.status == "act" or (contract.status == "escalate" and bool(contract.targets))
@@ -427,6 +458,8 @@ def _report_findings(findings: dict[str, Any]) -> list[Finding]:
                 claim += f"; {', '.join(finding['beneficiaries'])} received the rule-breaking transfers"
             if finding["victims"]:
                 claim += f"; {', '.join(finding['victims'])} lost by the breach"
+            if breach := finding.get("breach"):  # absent from findings checkpointed before it existed
+                claim += f"; under {breach['section']}: {breach['claim']}"
             out.append(Finding(claim=claim, evidence_refs=[*finding["evidence_refs"], *finding["tx_ids"]]))
         for exclusion in finding["exclusions"]:
             claim = f"{exclusion['player']} is not part of the breach: {exclusion['reason']}"

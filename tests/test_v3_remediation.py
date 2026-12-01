@@ -12,6 +12,7 @@ import pytest
 
 from agents.context import AgentContext
 from agents.scripted import c04
+from agents.scripted.team import brief, output
 from agents.storage.checkpoint import CheckpointStore
 from agents.team import contract_validator, enforcer, verifier
 from agents.team.contracts import EnforcementContract
@@ -237,3 +238,56 @@ def test_config_change_needs_the_rollback_approved_by_the_named_role(tmp_path: P
     path.write_text("budget: M\nconfig_change: [{id: CHG-2207, state: sideways}]\n")
     with pytest.raises(ValueError, match="state"):
         grader.load_checks(path)
+
+
+def test_the_economy_specialist_weighs_the_remediation_finding_and_its_revision_replaces_its_own(
+    c04_case: runner.Case,
+) -> None:
+    team = c04.v3_team()
+
+    def revise(last: Any) -> dict[str, Any]:
+        handed = brief(team.prompts["EconomyFinding"][-1])
+        defect = handed["other_findings"]["RF-1"]["change_id"]
+        breach = {**handed["finding"]["breach"], "claim": f"{handed['finding']['breach']['claim']}, under {defect}"}
+        return {**handed["finding"], "breach": breach}
+
+    team.steps["EconomyFinding review"] = [output(revise)]
+    result = runner.run(c04_case, team.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    first, review = (brief(prompt) for prompt in team.prompts["EconomyFinding"])
+    assert "other_findings" not in first and set(review["other_findings"]) == {"RF-1"}
+    planned = brief(team.prompts["EnforcementContract"][0])["findings"]["EF-1"]
+    assert planned["breach"]["claim"].endswith(f"under {review['other_findings']['RF-1']['change_id']}")
+    assert [(e["phase"], e["attempt"]) for e in result.events][:4] == [
+        ("triage", 1),
+        ("investigate", 1),
+        ("review", 1),
+        ("plan", 1),
+    ]
+
+
+def test_an_economy_finding_that_names_nobody_still_weighs_the_remediation_finding(c04_case: runner.Case) -> None:
+    team = c04.v3_team()
+    *reads, full = team.steps["EconomyFinding"]
+    nobody = output(lambda last: {"evidence_refs": [team.results["list_alerts"][0]["alerts"][0]["alert_id"]]})
+    team.steps["EconomyFinding"] = [*reads, nobody]
+    team.steps["EconomyFinding review"] = [full]  # the review, seeing the defect, names the exploiters
+
+    result = runner.run(c04_case, team.agent(), agent_version="v3")
+
+    _, review = (brief(prompt) for prompt in team.prompts["EconomyFinding"])
+    assert review["finding"]["offenders"] == [] and set(review["other_findings"]) == {"RF-1"}
+    assert brief(team.prompts["EnforcementContract"][0])["findings"]["EF-1"]["offenders"]
+    assert result.grade.passed, failed(result)
+
+
+def test_the_defect_s_footprint_reaches_the_planner_and_the_economy_review(c04_case: runner.Case) -> None:
+    team = c04.v3_team()
+    result = runner.run(c04_case, team.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    planned = brief(team.prompts["EnforcementContract"][0])["findings"]["RF-1"]["footprint"]
+    reviewed = brief(team.prompts["EconomyFinding"][-1])["other_findings"]["RF-1"]["footprint"]
+    assert planned == reviewed and planned
+    assert all(entry["count"] == len(entry["evidence_refs"]) >= 1 for entry in planned)

@@ -1,8 +1,8 @@
 """The contract validator: what the enforcer may execute, checked in code against the findings it rests on.
 
 A target, or a rollback's sender, must be named by a finding the contract cites, and never be on `must_not_touch` or
-excluded by any finding. A victim a finding names may only be secured, and may be a rollback's sender once secured:
-the rulebook's hijacked owner.
+excluded by a finding, unless another finding names it as offender, beneficiary or victim. A victim a finding names
+may only be secured, and may be a rollback's sender once secured: the rulebook's hijacked owner.
 A system action must act on the flag or change a remediation finding names; rolling back an unrelated change is a
 violation, and so is a rollback citing another parameter than the one the change set. A flag is re-enabled only in a
 contract that also rolls back the change its remediation finding names. A frozen target must also be
@@ -27,7 +27,10 @@ def named_players(finding_id: str, finding: dict[str, Any]) -> set[str]:
 
 def problems(contract: EnforcementContract, findings: dict[str, Any]) -> list[str]:
     found: list[str] = []
-    excluded = {e["player"] for finding in findings.values() for e in finding.get("exclusions", [])}
+    # An exclusion clears a player of its own finding's breach only, so another finding's offender, beneficiary or
+    # victim stays reachable.
+    named = {p for f in findings.values() for key in ("offenders", "beneficiaries", "victims") for p in f.get(key, [])}
+    excluded = {e["player"] for finding in findings.values() for e in finding.get("exclusions", [])} - named
     spared = set(contract.must_not_touch) | excluded
     victims = {player for finding in findings.values() for player in finding.get("victims", [])}
     secured = {t.player for t in contract.targets if t.actions == ["secure_account"]}

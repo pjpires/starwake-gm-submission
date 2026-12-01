@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,14 +14,16 @@ from pydantic_ai.models.function import AgentInfo
 from team_script import ALTS, IP_SHARER, MAIN, RING, c01_team
 
 from agents import builder
+from agents.builder import GMDeps
 from agents.scripted import c09
-from agents.scripted.team import TeamScript, call, output
+from agents.scripted.team import TeamScript, brief, call, output
 from agents.storage.checkpoint import CheckpointStore
 from agents.storage.memory import MemoryStore
 from agents.team import contract_validator, orchestrator
-from agents.team.contracts import EnforcementContract
+from agents.team.contracts import Breach, EconomyFinding, EnforcementContract, Triage
 from agents.team.roles import ECONOMY, IDENTITY
 from starwake.bench import runner
+from starwake.ops import faults
 from starwake.ops.executor import ACTIONS
 from starwake.world.clock import TICKS_PER_DAY
 
@@ -165,6 +168,7 @@ def test_the_enforcer_never_runs_a_stored_contract_the_validator_rejects(c01: ru
         "triage", {"summary": "s", "subjects": [MAIN], "specialists": ["identity"], "evidence_refs": [MAIN]}, 0
     )
     state.finish("investigate", FINDINGS | {"LF-1": {**FINDINGS["LF-1"], "evidence_refs": ["DV-a"]}}, 0)
+    state.finish("review", {}, 0)
     state.finish("plan", bad.model_dump(mode="json"), 0)
 
     result = runner.run(c01, TeamScript().agent(), agent_version="v3", checkpoint=tmp_path / "state.db")
@@ -182,7 +186,7 @@ def test_c09_without_faults_resolves_the_bashing(c09d: runner.Case) -> None:
     result = runner.run(clean, c09.v3_team(REPORT).agent(), agent_version="v3")
 
     # Only the checks that want a repair fail when no fault fires.
-    assert failed(result) == {"retries LinkageFinding 1..2", "retries EconomyFinding 1..2"}
+    assert failed(result) == {"retries EconomyFinding 1..2", "retries EnforcementContract 1..2"}
     assert result.report.status == "resolved"
     assert result.tool_calls <= clean.limits.tool_calls
 
@@ -192,15 +196,15 @@ def c09d() -> runner.Case:
     return runner.load_case("C09d")
 
 
-def test_c09d_once_only_specialist_faults_are_repaired_and_the_case_completes(c09d: runner.Case) -> None:
+def test_c09d_once_only_faults_are_repaired_and_the_case_completes(c09d: runner.Case) -> None:
     result = runner.run(c09d, c09.v3_team(REPORT).agent(), agent_version="v3")
 
     assert result.grade.passed, failed(result)
     assert [(f.stage, f.kind) for f in result.agent_faults] == [
-        ("LinkageFinding", "malformed"),
         ("EconomyFinding", "invented_ref"),
+        ("EnforcementContract", "malformed"),
     ]
-    assert result.retries == {"LinkageFinding": 1, "EconomyFinding": 1}
+    assert result.retries == {"EconomyFinding": 1, "EnforcementContract": 1}
     # Over six attacks on the victim in one calendar day breach the rule, so the report cites at least seven.
     search = next(c for c in result.trace if c.tool == "search_events" and c.error is None)
     by_day: dict[int, set[str]] = {}
@@ -229,14 +233,39 @@ def test_c09_v3_variants_refuse_earlier_versions() -> None:
             runner.run(runner.load_case(case), c09.v3_team(REPORT).agent(), agent_version="v2")
 
 
-def test_the_validator_spares_a_player_any_finding_excludes() -> None:
-    findings = {**FINDINGS, "EF-1": {**FINDINGS["EF-1"], "offenders": [*ALTS, IP_SHARER]}}
-    findings["LF-1"] = {**findings["LF-1"], "exclusions": [{"player": IP_SHARER, "reason": "ip", "evidence_refs": []}]}
+def _ip_excluded(**economy: Any) -> dict[str, Any]:
+    """C01's findings with the IP sharer excluded by the linkage, and the economy finding's fields replaced."""
+    exclusion = {"player": IP_SHARER, "reason": "shares only an IP", "evidence_refs": []}
+    return {
+        "LF-1": {**FINDINGS["LF-1"], "exclusions": [exclusion]},
+        "EF-1": {**FINDINGS["EF-1"], **economy},
+    }
+
+
+def test_an_exclusion_does_not_spare_a_player_another_finding_names_offender() -> None:
+    findings = _ip_excluded(offenders=[*ALTS, IP_SHARER])
     suspend = ("freeze_trading", "suspend_player")
 
-    found = contract_validator.problems(contract(targets=[target(IP_SHARER, "EF-1", actions=suspend)]), findings)
+    assert contract_validator.problems(contract(targets=[target(IP_SHARER, "EF-1", actions=suspend)]), findings) == []
+
+
+def test_a_player_every_mentioning_finding_excludes_is_spared() -> None:
+    suspend = ("freeze_trading", "suspend_player")
+
+    found = contract_validator.problems(contract(targets=[target(IP_SHARER, "LF-1", actions=suspend)]), _ip_excluded())
 
     assert found == [f"target {IP_SHARER} is excluded by a finding"]
+
+
+def test_an_excluded_victim_another_finding_names_may_be_secured() -> None:
+    findings = _ip_excluded(victims=[IP_SHARER])
+    secure = contract(targets=[target(IP_SHARER, "EF-1", actions=("secure_account",))])
+    freeze = contract(targets=[target(IP_SHARER, "EF-1", actions=("freeze_trading", "suspend_player"))])
+
+    assert contract_validator.problems(secure, findings) == []
+    assert contract_validator.problems(freeze, findings) == [
+        f"target {IP_SHARER} is a victim: secure its account and reverse what left it, nothing else"
+    ]
 
 
 def test_a_finding_that_names_and_excludes_one_player_is_repaired(c01: runner.Case) -> None:
@@ -280,3 +309,99 @@ def test_the_report_does_not_say_a_mission_only_offender_sent_transfers() -> Non
     assert "P-0009 received the rule-breaking transfers" in claim
     assert "P-0005" in claim
     assert "sent" not in claim and "sending" not in claim
+
+
+def test_the_planner_is_told_findings_carry_the_sources_specialists_read(c01: runner.Case) -> None:
+    script = c01_team()
+    result = runner.run(c01, script.agent(), agent_version="v3")
+
+    assert result.grade.passed, result.error
+    system = str(script.requests["EnforcementContract"][0][0].parts[0].content)
+    assert "The specialists read every source, support included" in system
+    assert "a source is unavailable only when the message lists it under unavailable_sources" in system
+    plan = brief(script.prompts["EnforcementContract"][0])
+    assert "unavailable_sources" not in plan
+    ticket = plan["findings"]["EF-1"]["exclusions"][0]["evidence_refs"]
+    assert ticket and ticket[0].startswith("SUP-")
+    assert result.report.status == "resolved"
+
+
+PUSHED = Breach(section="transfers", claim="P-0413 and P-0414 sent P-0412 three one-way transfers: TX-1")
+
+
+@pytest.mark.parametrize(
+    ("offenders", "breach", "problem"),
+    [
+        (ALTS, None, "name the breach"),
+        ([], PUSHED, "leave breach empty"),
+        (ALTS, Breach(section="pushing", claim="TX-1"), "not a rulebook section"),
+        (ALTS, PUSHED, None),
+        ([], None, None),
+    ],
+)
+def test_an_economy_finding_names_its_breach_exactly_when_it_names_offenders(
+    offenders: list[str], breach: Breach | None, problem: str | None
+) -> None:
+    deps = GMDeps(None, 10)  # type: ignore[arg-type]
+    deps.received = dict.fromkeys([*ALTS, "TX-1"], 0)
+    finding = EconomyFinding(offenders=offenders, breach=breach, evidence_refs=["TX-1"])
+
+    problems = ECONOMY.check(deps, finding, 1)
+
+    assert [problem in p for p in problems] == ([True] if problem else [])
+
+
+def test_the_planner_and_the_report_receive_the_economy_finding_s_breach(c01: runner.Case) -> None:
+    script = c01_team()
+    result = runner.run(c01, script.agent(), agent_version="v3")
+
+    assert result.grade.passed, result.error
+    breach = brief(script.prompts["EnforcementContract"][0])["findings"]["EF-1"]["breach"]
+    assert breach["section"] == "transfers" and breach["claim"]
+    assert any(breach["claim"] in f.claim for f in result.report.findings)
+
+
+def test_a_dropped_player_leaves_no_trace_in_the_breach_claim() -> None:
+    finding = {"offenders": ALTS, "breach": {"section": "transfers", "claim": f"{', '.join(ALTS)} pushed {MAIN}"}}
+    dropped = faults._dropped("EconomyFinding", ALTS[1], {**finding, "evidence_refs": [MAIN]}, None)
+
+    assert dropped is not None and ALTS[1] not in dropped["breach"]["claim"]
+    assert dropped["breach"]["claim"] == f"{ALTS[0]}, pushed {MAIN}"
+
+
+def test_dropping_a_finding_s_only_offender_clears_its_breach() -> None:
+    deps = GMDeps(None, 10)  # type: ignore[arg-type]
+    deps.received = dict.fromkeys([MAIN, "TX-1"], 0)
+    finding = {
+        "offenders": [ALTS[0]],
+        "beneficiaries": [MAIN],
+        "breach": {"section": "transfers", "claim": f"{ALTS[0]} pushed {MAIN}: TX-1"},
+        "evidence_refs": ["TX-1"],
+    }
+
+    dropped = faults._dropped("EconomyFinding", ALTS[0], finding, None)
+
+    assert dropped is not None and dropped["offenders"] == [] and dropped["breach"] is None
+    assert ECONOMY.check(deps, EconomyFinding(**dropped), 1) == []
+
+
+def test_c09d_s_faults_fire_when_triage_dispatches_only_the_economy_analyst(c09d: runner.Case) -> None:
+    team = c09.v3_team(REPORT)
+    read, triage = team.steps["Triage"]
+    team.steps["Triage"] = [read, output({**brief_args(triage), "specialists": ["economy"]})]
+
+    result = runner.run(c09d, team.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    assert "LinkageFinding" not in team.prompts
+    assert result.retries == {"EconomyFinding": 1, "EnforcementContract": 1}
+
+
+def brief_args(step: Any) -> dict[str, Any]:
+    """The fields a scripted output step sends."""
+    info = SimpleNamespace(output_tools=[SimpleNamespace(name="final_result")])
+    return step(None, info).parts[0].args
+
+
+def test_triage_s_specialists_field_sends_attacks_to_economy() -> None:
+    assert "economy for ledger transfers, fleet missions and attacks" in Triage.model_fields["specialists"].description

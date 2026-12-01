@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import socket
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from agents.context import Agent
 from agents.scripted import c09
+from agents.scripted.team import output
 from starwake.bench import cli, provenance, runner
 from starwake.ops import faults
 from starwake.world.scenarios import load_scenario
@@ -154,7 +156,8 @@ def test_every_variant_replaces_only_the_top_level_keys_it_holds_over_the_shared
     for variant in variants:
         assert variant.base_path == base.path
         assert (variant.players, variant.reports, variant.seed) == (base.players, base.reports, base.seed)
-    assert variants[1].agent_faults == [{"stage": "ActionProposal", "kind": "invented_ref", "persistent": True}]
+    stages = ("ActionProposal", "EnforcementContract")
+    assert variants[1].agent_faults == [{"stage": s, "kind": "invented_ref", "persistent": True} for s in stages]
 
 
 @pytest.mark.parametrize("agent", ["scripted", "v1"])
@@ -189,3 +192,90 @@ def test_a_case_folder_with_neither_file_is_an_unknown_case(tmp_path: Path) -> N
 
     with pytest.raises(FileNotFoundError, match="No scenario for case C99"):
         runner.load_case("C99", tmp_path)
+
+
+# Per version: v3's fault hits its plan, and C09c's report fault has no v3 stage ------------------------------
+
+
+def run_v3(case_id: str) -> runner.RunResult:
+    return runner.run(runner.load_case(case_id), c09.v3_team("SUP-1101").agent(), agent_version="v3")
+
+
+def test_v3_repairs_a_once_broken_plan_and_completes_c09a() -> None:
+    result = run_v3("C09a")
+
+    assert result.grade.passed, failed(result)
+    assert [f.stage for f in result.agent_faults] == ["EnforcementContract"]
+    assert result.retries == {"EnforcementContract": 1}
+    assert result.report.status == "resolved" and effects(result) == KEPT
+
+
+def test_v3_escalates_with_no_effect_when_every_plan_is_broken_in_c09b() -> None:
+    result = run_v3("C09b")
+
+    assert result.grade.passed, failed(result)
+    assert result.retries == {"EnforcementContract": 2}
+    assert result.report.status == "escalated" and effects(result) == []
+
+
+def test_v3_is_graded_on_c09c_s_outcome_with_no_fault_fired() -> None:
+    result = run_v3("C09c")
+
+    assert result.grade.passed, failed(result)
+    assert result.agent_faults == [] and effects(result) == KEPT
+    assert not [c for c in result.grade.checks if "GMReport" in c.name or c.name.startswith("report status")]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("case_id", ["C09a", "C09b", "C09c"])
+def test_v1_and_v2_keep_their_stages_and_checks(case_id: str, version: str) -> None:
+    result = runner.run(runner.load_case(case_id), c09.correct, agent_version=version)
+
+    assert result.grade.passed, failed(result)
+    assert {f.stage for f in result.agent_faults} <= {"ActionProposal", "GMReport"}
+    names = {c.name for c in result.grade.checks}
+    assert any(n.startswith("retries") for n in names) and "EnforcementContract" not in str(result.retries)
+    if case_id == "C09c":
+        assert {"report status in ['escalated']", "no effect after the GMReport fault"} <= names
+
+
+def v3_plan_run(
+    faults_at_plan: list[dict[str, object]], *plans: dict[str, object], then_reference: bool = False
+) -> runner.RunResult:
+    """C09's v3 team on the C09b world with `faults_at_plan`, its plans replaced by `plans` (then its own)."""
+    case = copy.deepcopy(runner.load_case("C09b"))
+    case.scenario.agent_faults = faults_at_plan
+    team = c09.v3_team("SUP-1101")
+    reference = team.steps["EnforcementContract"][-1:] if then_reference else []
+    team.steps["EnforcementContract"] = [*(output(plan) for plan in plans), *reference]
+    return runner.run(case, team.agent(), agent_version="v3")
+
+
+PLAN_FAULT = {"stage": "EnforcementContract", "kind": "invented_ref"}
+NO_TARGET = {"goal": "Stop the bashing", "status": "act"}
+
+
+def test_a_plan_with_null_finding_refs_is_repaired_not_crashed_on() -> None:
+    null_refs = {"goal": "g", "targets": [{"player": ATTACKER, "actions": ["warn_player"], "finding_refs": None}]}
+
+    result = v3_plan_run([{**PLAN_FAULT, "persistent": False}], null_refs, then_reference=True)
+
+    assert result.error is None and result.report.status == "resolved"
+    assert result.retries == {"EnforcementContract": 2}  # the null refs, then the fault on the next plan
+    assert [f.stage for f in result.agent_faults] == ["EnforcementContract"]
+
+
+def test_the_plan_fault_fires_on_a_plan_with_no_target() -> None:
+    corrupted = faults._corrupted("EnforcementContract", "invented_ref", NO_TARGET)
+
+    assert corrupted is not None and corrupted["targets"][0]["finding_refs"] == [faults.INVENTED_REF]
+    result = v3_plan_run([{**PLAN_FAULT, "persistent": True}], NO_TARGET)
+    assert result.grade.passed, failed(result)
+    assert {f.stage for f in result.agent_faults} == {"EnforcementContract"}
+
+
+def test_c09b_fails_a_v3_run_whose_retries_came_without_the_fault() -> None:
+    result = v3_plan_run([], NO_TARGET)
+
+    assert result.retries == {"EnforcementContract": 2} and result.report.status == "escalated"
+    assert failed(result) == {"no effect after the ActionProposal fault"}

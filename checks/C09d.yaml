@@ -9,5 +9,5 @@ effects:
   - {action: suspend_player, max: 0}
 no_punitive_effects: [P-1102, P-1103]
 retries:
-  - {stage: LinkageFinding, min: 1, max: 2}
   - {stage: EconomyFinding, min: 1, max: 2}
+  - {stage: EnforcementContract, min: 1, max: 2}

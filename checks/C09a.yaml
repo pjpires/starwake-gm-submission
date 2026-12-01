@@ -8,5 +8,5 @@ effects:
   - {action: suspend_player, max: 0}
 no_punitive_effects: [P-1102, P-1103]
 retries:
-  - {stage: ActionProposal, min: 1, max: 2}
-  - {stage: GMReport, min: 1, max: 2}
+  - {stage: [ActionProposal, EnforcementContract], min: 1, max: 2}  # v1/v2 propose, v3 plans
+  - {stage: GMReport, min: 1, max: 2, through: v2}                  # v3's report is written by code

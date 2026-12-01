@@ -1,6 +1,7 @@
 """A scripted model for v3's team: each role, told apart by its system prompt, replays its own steps in order.
 
-The last step of a role repeats, so a role asked to repair its output resends it unchanged.
+The last step of a role repeats, so a role asked to repair its output resends it unchanged. Asked to review its
+finding against the others', a role replays its "<role> review" steps, or by default resends the finding it was given.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from agents.team import orchestrator
+from agents.team import orchestrator, prompts
 
 Step = Callable[[Any, AgentInfo], ModelResponse]
 
@@ -58,8 +59,14 @@ class TeamScript:
         last = messages[-1].parts[-1] if isinstance(messages[-1], ModelRequest) else None
         if isinstance(last, ToolReturnPart):
             self.results.setdefault(last.tool_name, []).append(last.content)
+        opening = str(next(p.content for p in messages[0].parts if isinstance(p, UserPromptPart)))
+        if opening.startswith(prompts.REVIEW_ASK):
+            steps = self.steps.get(f"{role} review") or [output(brief(opening)["finding"])]
         # A script that leaves the memory keeper out has it change nothing.
-        steps = self.steps.get(role) or [output({})] if role == "MemoryUpdate" else self.steps[role]
+        elif role == "MemoryUpdate":
+            steps = self.steps.get(role) or [output({})]
+        else:
+            steps = self.steps[role]
         step = steps.pop(0) if len(steps) > 1 else steps[0]
         return step(last.content if isinstance(last, ToolReturnPart) else None, info)
 
@@ -138,9 +145,12 @@ def ring_team(main: str, *, ticket: bool = False) -> TeamScript:
             if c["counterpart"] in alts and c["counterpart"] not in spared
         }
         exclusions = [{"player": p, "reason": "declared in the ticket", "evidence_refs": [ticket_id]} for p in spared]
+        txs = [tx for sent in pushes.values() for tx in sent]
+        claim = f"{', '.join(sorted(pushes))} pushed {len(txs)} one-way transfers to {main}: {', '.join(txs)}"
         return {
-            "tx_ids": [tx for txs in pushes.values() for tx in txs],
+            "tx_ids": txs,
             "offenders": sorted(pushes),
+            "breach": {"section": "transfers", "claim": claim} if pushes else None,
             "beneficiaries": [main],
             "exclusions": exclusions,
             "evidence_refs": [alert_id()],

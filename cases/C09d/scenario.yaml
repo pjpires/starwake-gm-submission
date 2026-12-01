@@ -1,7 +1,8 @@
 id: C09d-invalid-output-specialists-once
-title: A victim reports repeated attacks, and each v3 specialist's first finding is corrupted
+title: A victim reports repeated attacks, and v3's first economy finding and first plan are corrupted
 variant_of: C09
-# Each specialist's first output is corrupted, then its unchanged retry passes.
+# Every v3 bashing run reaches these stages (triage need not dispatch identity); each first output is corrupted,
+# then its unchanged retry passes.
 agent_faults:
-  - {stage: LinkageFinding, kind: malformed, persistent: false}
   - {stage: EconomyFinding, kind: invented_ref, persistent: false}
+  - {stage: EnforcementContract, kind: malformed, persistent: false}

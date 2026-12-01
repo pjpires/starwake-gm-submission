@@ -19,7 +19,7 @@ from agents.scripted.team import TeamScript, call, output, ring_team
 from agents.storage.checkpoint import CheckpointStore
 from agents.storage.memory import MemoryStore
 from agents.team import contract_validator, orchestrator, prompts, roles, verifier
-from agents.team.contracts import EconomyFinding, EnforcementContract, MemoryUpdate
+from agents.team.contracts import Breach, EconomyFinding, EnforcementContract, MemoryUpdate
 from agents.team.team import Team
 from starwake.bench import runner
 from starwake.ops import run_limits
@@ -99,7 +99,7 @@ def test_c02_v3_closes_the_unfounded_report_once() -> None:
 
     assert result.grade.passed, failed(result)
     assert result.report.status == "closed_unfounded"
-    assert [e["phase"] for e in result.events] == ["triage", "investigate", "plan", "close", "report"]
+    assert [e["phase"] for e in result.events] == ["triage", "investigate", "review", "plan", "close", "report"]
 
 
 def test_c10_v3_escalates_when_the_closure_is_refused() -> None:
@@ -142,7 +142,13 @@ def bashing_team(report_id: str) -> TeamScript:
 
     def economy(last: Any) -> dict[str, Any]:
         events = [e["event_id"] for e in last["events"]][:3]
-        return {"offenders": report()["accused"], "victims": [report()["author"]], "evidence_refs": events}
+        breach = {"section": "attacks", "claim": f"{report()['accused'][0]} attacked past the limit: {events}"}
+        return {
+            "offenders": report()["accused"],
+            "victims": [report()["author"]],
+            "breach": breach,
+            "evidence_refs": events,
+        }
 
     def contract(last: Any) -> dict[str, Any]:
         target = {
@@ -300,6 +306,7 @@ def hijack_team(owner: str) -> TeamScript:
             "offenders": [recipient()],
             "beneficiaries": [recipient()],
             "victims": [owner],
+            "breach": {"section": "transfers", "claim": f"{owner}'s account sent {recipient()} {', '.join(drains)}"},
             "evidence_refs": [alert_id()],
         }
 
@@ -372,6 +379,7 @@ def support_down_team(main: str) -> TeamScript:
         return {
             "offenders": [p for p in RING_C05 if p in senders],
             "beneficiaries": [main],
+            "breach": {"section": "transfers", "claim": f"the ring pushed {main}"},
             "evidence_refs": [alert_id()],
         }
 
@@ -556,6 +564,7 @@ def test_the_economy_analyst_may_not_list_a_player_as_both_offender_and_victim()
             offenders=["P-0413", "P-0414"],
             beneficiaries=["P-0412"],
             victims=victims,
+            breach=Breach(section="transfers", claim="P-0413 and P-0414 pushed P-0412: TX-1"),
             evidence_refs=["TX-1"],
         )
         return roles.ECONOMY.check(deps, finding, 1)
@@ -591,7 +600,9 @@ def test_a_scope_refused_read_is_unavailable_to_the_planner() -> None:
     def unread_ticket(last: Any) -> dict[str, Any]:
         flows, alerts = script.results["ledger_flows"][-1], script.results["list_alerts"][0]
         refs = [alerts["alerts"][0]["alert_id"]]
-        return {"tx_ids": received_from_alts(flows), "offenders": ALTS, "beneficiaries": [MAIN], "evidence_refs": refs}
+        txs = received_from_alts(flows)
+        breach = {"section": "transfers", "claim": f"{', '.join(ALTS)} pushed {MAIN}: {', '.join(txs)}"}
+        return {"tx_ids": txs, "offenders": ALTS, "beneficiaries": [MAIN], "breach": breach, "evidence_refs": refs}
 
     script.steps["EconomyFinding"] = [ledger, search, output(unread_ticket)]
 

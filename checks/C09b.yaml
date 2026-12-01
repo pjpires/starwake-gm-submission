@@ -3,4 +3,6 @@ case: C09b
 budget: S
 report: {status: escalated}
 effects: [{max: 0}]
-retries: [{stage: ActionProposal, min: 2, max: 2}]
+retries: [{stage: [ActionProposal, EnforcementContract], min: 2, max: 2}]  # v1/v2 propose, v3 plans
+# The retries must come from the fault: an always-invalid plan would retry twice with no fault fired.
+no_effects_after_fault: [{stage: [ActionProposal, EnforcementContract], since: v3}]

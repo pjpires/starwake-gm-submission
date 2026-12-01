@@ -31,9 +31,11 @@ def c01_team(**overrides: Any) -> TeamScript:
         return script.results["list_alerts"][0]["alerts"][0]["alert_id"]
 
     def economy(last: Any) -> dict[str, Any]:
+        txs = received_from_alts(script.results["ledger_flows"][-1])
         return {
-            "tx_ids": received_from_alts(script.results["ledger_flows"][-1]),
+            "tx_ids": txs,
             "offenders": ALTS,
+            "breach": {"section": "transfers", "claim": f"{', '.join(ALTS)} pushed {MAIN}: {', '.join(txs)}"},
             "beneficiaries": [MAIN],
             "exclusions": [
                 {"player": IP_SHARER, "reason": "declared in the leader's ticket", "evidence_refs": [TICKET]}
