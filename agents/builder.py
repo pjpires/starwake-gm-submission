@@ -42,7 +42,7 @@ from agents.storage.checkpoint import CONFIRMED, FAILED, UNCONFIRMED, Checkpoint
 from starwake.ops.executor import ACTIONS, DISPATCHED
 from starwake.ops.tools import GMTools, load_rulebook
 from starwake.world import transport
-from starwake.world.model import canonical_hash
+from starwake.world.model import World, canonical_hash
 
 # Repairs in a row per stage: a tool's count resets after a successful call, the final report's never does.
 RETRIES = {"output": 2, "tools": 2}
@@ -212,8 +212,17 @@ async def run_agent(
 
 def first_message(trigger: dict[str, Any]) -> str:
     """Only the trigger and the rulebook's section titles; everything else is looked up with tools."""
+    return f"{trigger_message(trigger)}\n\n{rulebook_sections()}"
+
+
+def trigger_message(trigger: dict[str, Any]) -> str:
+    return f"Trigger:\n{json.dumps(trigger, sort_keys=True)}"
+
+
+def rulebook_sections() -> str:
+    """The section names get_rule takes, so a model reads sections rather than guessing their names."""
     index = "\n".join(f"- {s['section']}: {s['title']}" for s in load_rulebook().values())
-    return f"Trigger:\n{json.dumps(trigger, sort_keys=True)}\n\nRulebook sections (read one with get_rule):\n{index}"
+    return f"Rulebook sections (read one with get_rule):\n{index}"
 
 
 def _limit_reached(exc: UsageLimitExceeded) -> EscalationReason:
@@ -232,9 +241,27 @@ def escalation(deps: GMDeps, reason: EscalationReason) -> GMReport:
     return GMReport(
         status="escalated",
         actions=[ReportedAction(action=action, target=target) for action, target in applied(deps)],
-        unavailable_sources=sorted({call.tool for call in world.trace if call.error is not None} | withheld(world)),
+        unavailable_sources=unavailable(world),
         escalation_reason=reason,
     )
+
+
+def unavailable(world: World) -> list[str]:
+    """Tools with a source failure no later same-args call recovered, plus those the gatekeeper withheld.
+
+    A source failure is a result carrying `retryable` or a scope refusal; any other error is the caller's mistake.
+    """
+    trace = world.trace
+    down = {
+        call.tool
+        for i, call in enumerate(trace)
+        if isinstance(call.result, dict)
+        and ("retryable" in call.result or call.error == "insufficient_scope")
+        and not any(
+            later.error is None and later.tool == call.tool and later.args == call.args for later in trace[i + 1 :]
+        )
+    }
+    return sorted(down | withheld(world))
 
 
 def intent_key(action: str, target: str, params: dict[str, Any]) -> str:

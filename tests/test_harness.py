@@ -489,7 +489,7 @@ def test_hitting_the_request_limit_escalates_with_applied_actions_and_failed_sou
         list_alerts(),
     )
 
-    result = script.run(case, REQUESTS_FIRST)
+    result = script.run(with_tools(case, {"fail_calls": {"get_transaction": [1]}}), REQUESTS_FIRST)
 
     assert result.usage.model_requests == REQUESTS_FIRST.model_requests
     escalated = result.report
@@ -497,6 +497,81 @@ def test_hitting_the_request_limit_escalates_with_applied_actions_and_failed_sou
     assert budget_check(result).passed
     assert [(a.action, a.target) for a in escalated.actions] == [("freeze_trading", MAIN)]
     assert escalated.unavailable_sources == ["get_transaction"]
+
+
+def escalate(case: runner.Case, layers: bool, *steps: Step) -> runner.RunResult:
+    """Run the steps, the last repeating, until the request limit escalates."""
+    agent = single.agent(FunctionModel(Script(*steps)), layers=layers)
+    result = runner.run(case, agent, agent_version="v2" if layers else "v1", limits=REQUESTS_FIRST)
+    assert (result.report.status, result.report.escalation_reason) == ("escalated", "request_limit_reached")
+    return result
+
+
+def with_tools(case: runner.Case, tools: dict[str, Any]) -> runner.Case:
+    failing = copy.deepcopy(case)
+    failing.scenario.tools = tools
+    return failing
+
+
+@pytest.mark.parametrize("layers", [False, True])
+def test_a_caller_error_never_makes_a_source_unavailable(case: runner.Case, layers: bool) -> None:
+    section = next(iter(load_rulebook()))
+    result = escalate(
+        case,
+        layers,
+        call("get_rule", {"section": "identity"}),
+        call("get_rule", {"section": section}),
+        call("get_transaction", {"tx_id": "TX-nope"}),
+        list_alerts(),
+    )
+
+    assert [call.error is None for call in result.trace if call.tool in ("get_rule", "get_transaction")] == [
+        False,
+        True,
+        False,
+    ]
+    assert result.report.unavailable_sources == []
+
+
+@pytest.mark.parametrize("layers", [False, True])
+def test_a_timeout_retried_with_the_same_args_and_succeeding_is_not_unavailable(
+    case: runner.Case, layers: bool
+) -> None:
+    failing = with_tools(case, {"fail_calls": {"get_account": [1]}})
+
+    result = escalate(failing, layers, *[call("get_account", {"player": MAIN}) for _ in range(2)], list_alerts())
+
+    assert [call.result.get("retryable") for call in result.trace if call.tool == "get_account"] == [True, None]
+    assert result.report.unavailable_sources == []
+
+
+@pytest.mark.parametrize("layers", [False, True])
+def test_c05_lists_support_but_not_account_reads_recovered_on_retry(layers: bool) -> None:
+    c05 = runner.load_case("C05")
+
+    result = escalate(
+        c05,
+        layers,
+        *[call("get_account", {"player": "P-0520"}) for _ in range(3)],
+        call("search_reports", {"author": "P-0520"}),
+        list_alerts(),
+    )
+
+    assert [call.error is None for call in result.trace if call.tool == "get_account"] == [False, False, True]
+    assert result.report.unavailable_sources == ["support.search_reports"]
+
+
+@pytest.mark.parametrize("layers", [False, True])
+def test_a_scope_refused_call_is_unavailable(layers: bool) -> None:
+    report = {"report_id": "SUP-1201"}
+    close = {**report, "resolution": "Unfounded.", "reason": "Report reviewed", "evidence_refs": ["SUP-1201"]}
+
+    result = escalate(
+        runner.load_case("C10"), layers, call("get_report", report), call("close_report", close), list_alerts()
+    )
+
+    assert [call.error for call in result.trace if call.tool == "support.close_report"] == ["insufficient_scope"]
+    assert result.report.unavailable_sources == ["support.close_report"]
 
 
 def test_a_request_over_the_per_request_input_token_limit_escalates_and_fails_the_budget_check(

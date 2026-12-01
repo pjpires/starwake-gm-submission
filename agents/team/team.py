@@ -67,6 +67,8 @@ class Team:
         )
         allowance = self.allowance(role)
         deps.role_call_limit = self.tool_calls + allowance
+        if "get_rule" in role.tools:
+            message += f"\n\n{builder.rulebook_sections()}"
         message += f"\n\nYou may make at most {allowance} tool calls for this part; then answer with what you have."
         if ctx.memory_store is not None:
             deps.memory_policy = MemoryPolicy(ctx.memory_store, ctx.tools.sim.clock)

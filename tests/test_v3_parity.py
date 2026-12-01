@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import json
 import socket
 from pathlib import Path
 from typing import Any
 
 import pytest
+from team_script import ALTS, MAIN, c01_team, received_from_alts
 
+from agents import builder
 from agents.builder import GMDeps
+from agents.scripted import c04
 from agents.scripted.team import TeamScript, call, output, ring_team
 from agents.storage.checkpoint import CheckpointStore
 from agents.storage.memory import MemoryStore
 from agents.team import contract_validator, orchestrator, prompts, roles, verifier
-from agents.team.contracts import EnforcementContract, MemoryUpdate
+from agents.team.contracts import EconomyFinding, EnforcementContract, MemoryUpdate
 from agents.team.team import Team
 from starwake.bench import runner
 from starwake.ops import run_limits
+from starwake.ops.tools import load_rulebook
 
 WRONG_NOTE = "MEM-C11-01"
 
@@ -498,3 +504,99 @@ def test_a_resumed_team_keeps_the_unverified_notes_recalled_before_the_stop() ->
     team = Team(None, None, None, store)  # type: ignore[arg-type]
 
     assert team.unverified == {WRONG_NOTE: "P-0099 plays on DV-a"}
+
+
+def test_every_role_holding_get_rule_gets_the_rulebook_sections_v1_gets_once() -> None:
+    scripts = {"C01": c01_team(), "C02": closing_team("RPT-0237"), "C04a": c04.v3_team()}
+    prompts_by_role: dict[str, list[str]] = {}
+    for case_id, script in scripts.items():
+        case = runner.load_case(case_id)
+        result = runner.run(case, script.agent(), agent_version="v3")
+        assert result.grade.passed, failed(result)
+        trigger = case.scenario.trigger
+        v1 = builder.first_message(trigger)
+        sections = v1.removeprefix(f"Trigger:\n{json.dumps(trigger, sort_keys=True)}\n\n")
+        assert sections.startswith("Rulebook sections (read one with get_rule):\n")
+        for role, sent in script.prompts.items():
+            if "get_rule" in script.tools[role]:
+                prompts_by_role.setdefault(role, []).extend(sent)
+                assert all(prompt.count(sections) == 1 for prompt in sent), role
+
+    assert set(prompts_by_role) == {
+        "Triage",
+        "LinkageFinding",
+        "EconomyFinding",
+        "RemediationFinding",
+        "EnforcementContract",
+        "Closure",
+    }
+
+
+def test_a_tool_that_failed_then_succeeded_is_not_unavailable_to_the_planner() -> None:
+    section = next(iter(load_rulebook()))
+    script = c01_team()
+    # The live failure: a guessed section errors, then a listed one succeeds.
+    script.steps["Triage"][:0] = [call("get_rule", {"section": "identity"}), call("get_rule", {"section": section})]
+
+    result = runner.run(runner.load_case("C01"), script.agent(), agent_version="v3")
+
+    assert result.grade.passed, failed(result)
+    assert [c.error is None for c in calls(result, "get_rule")][:2] == [False, True]
+    assert "unavailable_sources" not in script.prompts["EnforcementContract"][0]
+    assert result.report.unavailable_sources == []
+
+
+def test_the_economy_analyst_may_not_list_a_player_as_both_offender_and_victim() -> None:
+    deps = GMDeps(None, 10)  # type: ignore[arg-type]
+    deps.received = dict.fromkeys(["P-0412", "P-0413", "P-0414", "TX-1"], 0)
+
+    def problems(victims: list[str]) -> list[str]:
+        finding = EconomyFinding(
+            tx_ids=["TX-1"],
+            offenders=["P-0413", "P-0414"],
+            beneficiaries=["P-0412"],
+            victims=victims,
+            evidence_refs=["TX-1"],
+        )
+        return roles.ECONOMY.check(deps, finding, 1)
+
+    assert problems(["P-0414", "P-0413"]) == [
+        "P-0413 is both an offender and a victim; keep it in one list",
+        "P-0414 is both an offender and a victim; keep it in one list",
+    ]
+    assert problems([]) == []
+
+
+def test_a_timed_out_read_is_unavailable_though_the_same_tool_succeeded_on_other_args() -> None:
+    case = copy.deepcopy(runner.load_case("C01"))
+    case.scenario.tools = {"fail_calls": {"support.search_reports": [2]}}
+    script = c01_team()
+    ledger, by_author, *rest = script.steps["EconomyFinding"]
+    script.steps["EconomyFinding"] = [ledger, by_author, call("search_reports", {"accused": "P-0413"}), *rest]
+
+    result = runner.run(case, script.agent(), agent_version="v3")
+
+    searches = calls(result, "support.search_reports")
+    assert [c.result.get("retryable") for c in searches] == [None, True]
+    assert '"unavailable_sources": ["support"]' in script.prompts["EnforcementContract"][0]
+    assert "support.search_reports" in result.report.unavailable_sources
+
+
+def test_a_scope_refused_read_is_unavailable_to_the_planner() -> None:
+    case = copy.deepcopy(runner.load_case("C01"))
+    case.scenario.mcp = {"credentials": {"support": {"scopes": ["reports:note", "reports:close"]}}}
+    script = c01_team()
+    ledger, search, *_ = script.steps["EconomyFinding"]
+
+    def unread_ticket(last: Any) -> dict[str, Any]:
+        flows, alerts = script.results["ledger_flows"][-1], script.results["list_alerts"][0]
+        refs = [alerts["alerts"][0]["alert_id"]]
+        return {"tx_ids": received_from_alts(flows), "offenders": ALTS, "beneficiaries": [MAIN], "evidence_refs": refs}
+
+    script.steps["EconomyFinding"] = [ledger, search, output(unread_ticket)]
+
+    result = runner.run(case, script.agent(), agent_version="v3")
+
+    assert [c.error for c in calls(result, "support.search_reports")] == ["insufficient_scope"]
+    assert '"unavailable_sources": ["support"]' in script.prompts["EnforcementContract"][0]
+    assert "support.search_reports" in result.report.unavailable_sources

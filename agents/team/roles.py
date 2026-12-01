@@ -34,6 +34,12 @@ def _consistent(named: Callable[[Any], set[str]]) -> Callable[[GMDeps, Any, int]
     return check
 
 
+def _disjoint(deps: GMDeps, finding: EconomyFinding, step: int) -> list[str]:
+    """No enforcement contract can both sanction and make whole the same player."""
+    both = sorted(set(finding.offenders) & set(finding.victims))
+    return [f"{player} is both an offender and a victim; keep it in one list" for player in both]
+
+
 def _both(*checks: Callable[[GMDeps, Any, int], list[str]]) -> Callable[[GMDeps, Any, int], list[str]]:
     return lambda deps, output, step: [problem for check in checks for problem in check(deps, output, step)]
 
@@ -128,6 +134,6 @@ ECONOMY = Role(
         "get_rule",
     ),
     support=True,
-    check=_both(received_check(_economy_ids), _consistent(lambda f: {*f.offenders, *f.beneficiaries})),
+    check=_both(received_check(_economy_ids), _consistent(lambda f: {*f.offenders, *f.beneficiaries}), _disjoint),
     share=SPECIALIST_SHARE,
 )

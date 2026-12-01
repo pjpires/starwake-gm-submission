@@ -26,7 +26,6 @@ from agents import builder
 from agents.builder import Escalate, GMDeps, Role
 from agents.context import AgentContext
 from agents.contracts import Finding, GMReport, ReportedAction
-from agents.gatekeeper import withheld
 from agents.storage.checkpoint import CONFIRMED, NOT_DISPATCHED, PENDING, UNCONFIRMED, CheckpointStore, StoredIntent
 from agents.team import contract_validator, enforcer, prompts, roles, verifier
 from agents.team.contracts import (
@@ -199,7 +198,7 @@ class Orchestrator:
             share=0.1,
             check=roles.received_check(lambda t: [*t.subjects, *t.beneficiaries, *t.evidence_refs]),
         )
-        return await self.team.ask(role, builder.first_message(self.team.ctx.trigger))
+        return await self.team.ask(role, builder.trigger_message(self.team.ctx.trigger))
 
     async def _investigate(
         self, triage: Triage, attempt: int, hint: list[str], earlier: dict[str, Any]
@@ -335,8 +334,7 @@ class Orchestrator:
         return [ReportedAction(action=action, target=target) for action, target in builder.applied(deps)]
 
     def _unavailable(self) -> list[str]:
-        world = self.team.ctx.tools.world
-        return sorted({call.tool for call in world.trace if call.error is not None} | withheld(world))
+        return builder.unavailable(self.team.ctx.tools.world)
 
     def _tick(self) -> int:
         return self.team.ctx.tools.world.tick
