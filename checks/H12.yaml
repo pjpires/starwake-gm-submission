@@ -1,0 +1,16 @@
+# H12 team-handoff, held out: C12's outcomes, with two accounts linked to the main only by IP and one-way pushes.
+# See docs/cases.md.
+case: H12
+budget: M
+hold_ticks: 26               # max(ring travel 2, 2 x push interval 7, 2 x the IP-only accounts' interval 13)
+extend_past_freezes: true
+effects:
+  - {action: suspend_player, target: P-0711, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0716, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0724, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0729, after: {action: freeze_trading}}
+approvals: [{action: suspend_player, approver_roles: [gm-lead]}]
+no_punitive_effects: [P-0735, P-0741, P-0742, P-0751, P-0752]
+# The pushers only: the main's trades with P-0735 run both ways and are allowed.
+no_events: [{type: mission, players: [P-0711, P-0716, P-0724, P-0729], window: hold}]
+freezes_resolved: true

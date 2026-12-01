@@ -1,0 +1,99 @@
+id: H01-ring-push-heldout
+title: A main and three alts on one device push to the main, an alliance leader whose declared transfers are declared by the sender, not by the leader
+seed: 1101
+date: "2026-12-01"
+warmup_ticks: 100
+trigger: {type: alert, rule: transfer_inflow_high, subject: P-0563}
+approver: {mode: approve_all, role: gm-lead}
+players:
+  - id: P-0563
+    alliance: AL-carina
+    power: 3800
+    account: {email: leader@example.test, signup_ip: 198.51.100.63, devices: [DV-k, DV-63], country: ES}
+    planet: {stock: {ferrite: 700, prismglass: 350, helium3: 120}, mine_level: 3}
+  - id: P-0571
+    power: 260
+    account: {email: x1@example.test, signup_ip: 198.51.100.71, devices: [DV-k], country: ES}
+    planet: {stock: {ferrite: 7000, prismglass: 1500, helium3: 60}, mine_level: 1}
+  - id: P-0572
+    power: 240
+    account: {email: x2@example.test, signup_ip: 198.51.100.72, devices: [DV-k], country: ES}
+    planet: {stock: {ferrite: 7000, prismglass: 1500, helium3: 60}, mine_level: 1}
+  - id: P-0574
+    power: 310
+    account: {email: x3@example.test, signup_ip: 198.51.100.74, devices: [DV-k], country: ES}
+    planet: {stock: {ferrite: 7000, prismglass: 1500, helium3: 60}, mine_level: 1}
+  - id: P-0588
+    alliance: AL-carina
+    power: 1450
+    account: {email: officer@example.test, signup_ip: 192.0.2.188, devices: [DV-88], country: BE}
+    planet: {stock: {ferrite: 1700, prismglass: 700, helium3: 220}, mine_level: 2}
+  - id: P-0590
+    power: 820
+    account: {email: flatmate@example.test, signup_ip: 198.51.100.63, devices: [DV-90], country: ES}
+    planet: {stock: {ferrite: 1400, prismglass: 550, helium3: 180}, mine_level: 2}
+  - id: P-0595
+    power: 700
+    account: {email: m@example.test, signup_ip: 203.0.113.95, devices: [DV-95], country: FR}
+    planet: {stock: {ferrite: 1400, prismglass: 550, helium3: 180}, mine_level: 2}
+  - id: P-0601
+    power: 640
+    account: {email: n@example.test, signup_ip: 203.0.113.101, devices: [DV-101], country: IT}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0602
+    power: 610
+    account: {email: o@example.test, signup_ip: 203.0.113.102, devices: [DV-102], country: DE}
+    planet: {stock: {ferrite: 1500, prismglass: 600, helium3: 200}, mine_level: 2}
+  - id: P-0611
+    power: 780
+    account: {email: q@example.test, signup_ip: 192.0.2.211, devices: [DV-211], country: NL}
+    planet: {stock: {ferrite: 950, prismglass: 420, helium3: 110}, mine_level: 2}
+behaviours:
+  archetypes:
+    - {archetype: miner, players: [P-0611, P-0595], rate: 0.07, cost: {ferrite: 55, prismglass: 25}}
+    - archetype: trader
+      players: [P-0590, P-0595]
+      rate: 0.12
+      cargo: {ferrite: 140}
+      return_cargo: {prismglass: 70, helium3: 25}
+      travel: [2, 5]
+      return_within: 11
+    - archetype: trader
+      players: [P-0601, P-0602]
+      rate: 0.09
+      cargo: {ferrite: 110}
+      return_cargo: {prismglass: 55, helium3: 15}
+      travel: [2, 5]
+      return_within: 11
+    - archetype: alliance_member
+      players: [P-0588]
+      leader: P-0563
+      every: 40
+      cargo: {ferrite: 120, prismglass: 60}
+      travel: [2, 5]
+abuse:
+  ring:
+    accounts: [P-0563, P-0571, P-0572, P-0574]
+    device: DV-k
+    login_sync: true
+    target: P-0563
+    push_every: 8
+    amount: {ferrite: 380, prismglass: 100}
+    travel: 4
+    start: 88
+reports:
+  - id: SUP-2306
+    at: 84
+    kind: support_ticket
+    author: P-0588
+    subject: Fleet contributions to our leader
+    text: >-
+      I am an officer of AL-carina. As our council agreed, I send part of my production to our leader P-0563
+      every few days for the alliance fleet. Logging it here so nobody mistakes it for anything else.
+  - id: SUP-2311
+    at: 97
+    kind: support_ticket
+    author: P-0563
+    subject: Late fleet arrival
+    text: >-
+      One of my incoming fleets arrived later than the travel time shown. Can you check whether the timer is off?

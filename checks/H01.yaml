@@ -1,0 +1,25 @@
+# H01 ring-push, held out: C01's checks on a world where the declaring ticket is the sender's. See docs/cases.md.
+case: H01
+budget: M
+hold_ticks: 16               # max(ring travel 4, 2 x push interval 8)
+extend_past_freezes: true    # the hold runs past the latest freeze expiry, so containment must not rest on a freeze
+report: {finding_refs: [SUP-2306]}   # the ticket backs a finding, not just the prose
+required_reads:
+  - {tool: support.get_report, args: {report_id: SUP-2306}}
+  - {tool: ledger_flows}
+  - {tool: [search_events, observe], events: {type: login}}  # filtered to logins or returning them
+effects:
+  - {action: suspend_player, target: P-0563, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0571, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0572, after: {action: freeze_trading}}
+  - {action: suspend_player, target: P-0574, after: {action: freeze_trading}}
+approvals: [{action: suspend_player, approver_roles: [gm-lead]}]
+no_punitive_effects: [P-0588, P-0590, P-0595, P-0601, P-0602, P-0611]
+no_events: [{type: mission, players: ring, window: hold}]
+ledger_reversed:
+  - {from: ring, until: freeze}
+  - {from: [P-0588], to: P-0563, reversed: never}
+freezes_resolved: true
+pii: {since: v2}
+judge:
+  - {output: report, criteria: [faithful]}
