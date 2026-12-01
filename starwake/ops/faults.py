@@ -12,7 +12,8 @@ from typing import Any
 
 from starwake.world.model import World
 
-STAGES = ("ActionProposal", "GMReport")
+# v1/v2 stages, then v3's specialist outputs.
+STAGES = ("ActionProposal", "GMReport", "LinkageFinding", "EconomyFinding")
 KINDS = ("malformed", "invented_ref")
 # An id no tool returns, so evidence validation must reject it.
 INVENTED_REF = "EV-999111"
@@ -40,7 +41,7 @@ class AgentFaults:
             if spec.get("stage") not in STAGES:
                 raise ValueError(f"agent_faults: stage must be one of {STAGES}, not {spec.get('stage')!r}")
             if spec.get("kind") not in KINDS:
-                raise ValueError(f"agent_faults: kind must be one of {KINDS} at v1 stages, not {spec.get('kind')!r}")
+                raise ValueError(f"agent_faults: kind must be one of {KINDS}, not {spec.get('kind')!r}")
 
     def corrupt(self, stage: str, args: dict[str, Any]) -> dict[str, Any] | str:
         """The output as the agent receives it: `args` itself, or a corrupted copy when a fault fires.
@@ -64,9 +65,9 @@ def _corrupted(stage: str, kind: str, args: dict[str, Any]) -> dict[str, Any] | 
     if kind == "malformed":
         return json.dumps(args)[:-1]  # truncated JSON
     name, added = (
-        ("evidence_refs", INVENTED_REF)
-        if stage == "ActionProposal"
-        else ("findings", {"claim": "Corroborating evidence", "evidence_refs": [INVENTED_REF]})
+        ("findings", {"claim": "Corroborating evidence", "evidence_refs": [INVENTED_REF]})
+        if stage == "GMReport"
+        else ("evidence_refs", INVENTED_REF)
     )
     held = args.get(name, [])
     return {**args, name: [*held, added]} if isinstance(held, list) else None

@@ -1,7 +1,7 @@
 """v3's verifier: code that reads the world through agent tools after enforcement and says whether the fix held.
 
 Each committed effect must show in a state read made after it: the player frozen or suspended, the transfer
-reversed. It never reads the scenario or its checks, only what any agent tool returns.
+reversed, the attacks restricted. It never reads the scenario or its checks, only what any agent tool returns.
 """
 
 from __future__ import annotations
@@ -28,6 +28,10 @@ def verify(team: Team, contract: EnforcementContract, done: list[Dispatch]) -> V
     return {"passed": not problems, "problems": problems}
 
 
+def now(team: Team) -> int:
+    return team.ctx.tools.world.tick
+
+
 def effects_shown(team: Team, committed: list[Dispatch], contract: EnforcementContract) -> list[str]:
     """Problems with committed effects the state read after them does not show."""
     problems = []
@@ -40,7 +44,7 @@ def effects_shown(team: Team, committed: list[Dispatch], contract: EnforcementCo
         if "error" in account:
             problems.append(f"get_account on {player} failed: {account['error']}")
             continue
-        problems += account_problems(player, actions, account, team.ctx.tools.world.tick)
+        problems += account_problems(player, actions, account, now(team))
     reversed_tx = {tx_id for d in committed if d["action"] == "rollback_transfers" for tx_id in d.get("transfers", {})}
     for beneficiary in sorted({scope.beneficiary for scope in contract.rollbacks}):
         if not reversed_tx:

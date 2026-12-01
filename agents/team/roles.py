@@ -36,7 +36,7 @@ def _economy_ids(finding: EconomyFinding) -> list[str]:
     return [
         *finding.evidence_refs,
         *finding.tx_ids,
-        *finding.senders,
+        *finding.offenders,
         *finding.beneficiaries,
         *finding.victims,
         *(value for exclusion in finding.exclusions for value in (exclusion.player, *exclusion.evidence_refs)),

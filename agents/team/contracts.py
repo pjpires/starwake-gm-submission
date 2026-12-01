@@ -46,10 +46,12 @@ class LinkageFinding(BaseModel):
 
 
 class EconomyFinding(BaseModel):
-    """The economy analyst's answer: the abusive transfers, who sent and received them, and who lost by them."""
+    """The economy analyst's answer: the abusive transfers or missions, who made and received them, who lost by them."""
 
     tx_ids: list[str] = Field(default_factory=list, description="Transfers that break the rules.")
-    senders: list[str] = Field(default_factory=list, description="Players who sent those transfers.")
+    offenders: list[str] = Field(
+        default_factory=list, description="Players who sent those transfers or flew rule-breaking missions."
+    )
     beneficiaries: list[str] = Field(default_factory=list, description="Players who received them.")
     victims: list[str] = Field(default_factory=list)
     exclusions: list[Exclusion] = Field(

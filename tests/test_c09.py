@@ -164,7 +164,7 @@ def test_running_the_base_is_refused_naming_its_variants(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     assert cli.main(["run", "C09", "--agent", agent], runs_dir=tmp_path, env_file=tmp_path / ".env") == 2
-    assert "C09 is a base for the variants C09a, C09b, C09c, not a runnable case" in capsys.readouterr().err
+    assert "C09 is a base for the variants C09a, C09b, C09c, C09d, C09e, not a runnable case" in capsys.readouterr().err
     assert not list(tmp_path.glob("*.json"))
 
 

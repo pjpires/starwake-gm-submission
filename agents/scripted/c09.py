@@ -1,7 +1,8 @@
-"""C09 invalid-output, scripted: the correct run for C09a–C09c, and the wrong runs their checks must fail.
+"""C09 invalid-output, scripted: the correct run for C09a–C09e, and the wrong runs their checks must fail.
 
 Only model output can be corrupted, so these runs drive the real v1 single agent with a scripted `FunctionModel`, not a
-paid model. Asked for a repair, the correct script resends its output unchanged, so only injected faults fail.
+paid model; faults at v3's specialist outputs (C09d, C09e) drive v3's team the same way. Asked for a repair, the
+correct script resends its output unchanged, so only injected faults fail.
 """
 
 from __future__ import annotations
@@ -15,8 +16,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from agents import single
 from agents.context import AgentContext
 from agents.contracts import GMReport
+from agents.scripted.team import TeamScript, call, output
+from starwake.world.clock import TICKS_PER_DAY
 
 ATTACKER = "P-1101"
+VICTIM = "P-1102"
+# Faults at these stages need v3's team, the only agent with specialists.
+V3_STAGES = {"LinkageFinding", "EconomyFinding"}
 RESTRICT_TICKS = 144
 WARNING = "You attacked the same player more than the daily limit allows. Further breaches lead to restrictions."
 
@@ -24,6 +30,8 @@ Step = Callable[[str, AgentInfo], ModelResponse]
 
 
 async def correct(ctx: AgentContext) -> GMReport:
+    if ctx.faults is not None and {spec["stage"] for spec in ctx.faults.specs} & V3_STAGES:
+        return await v3_team(ctx.trigger["report_id"]).agent()(ctx)
     return await _model_run(ctx, [_read, _warn, _restrict, _check, _resolved], resend_on_retry=True)
 
 
@@ -115,3 +123,53 @@ def _resolved_fields(report_id: str) -> dict[str, Any]:
         "actions": [{"action": "warn_player", "target": ATTACKER}, {"action": "restrict_attacks", "target": ATTACKER}],
         "verification": f"get_account on {ATTACKER} after the restriction",
     }
+
+
+def v3_team(report_id: str) -> TeamScript:
+    """v3's team on the bashing report, as scripted model steps; asked for a repair, a role resends its output."""
+    script = TeamScript()
+
+    def events() -> list[str]:
+        # The rule allows six attacks per target per calendar day, so the finding cites every attack of the first day.
+        attacks = [e for e in script.results["search_events"][-1]["events"] if e["target_id"] == VICTIM]
+        day = attacks[0]["tick"] // TICKS_PER_DAY
+        return [e["event_id"] for e in attacks if e["tick"] // TICKS_PER_DAY == day]
+
+    economy = output(lambda last: {"offenders": [ATTACKER], "victims": [VICTIM], "evidence_refs": events()})
+    linkage = output({"clusters": [], "exclusions": [], "evidence_refs": [ATTACKER]})
+    script.steps = {
+        "Triage": [
+            call("get_report", {"report_id": report_id}),
+            output(
+                {
+                    "summary": "Repeated attacks",
+                    "subjects": [ATTACKER, VICTIM],
+                    "specialists": ["identity", "economy"],
+                    "evidence_refs": [report_id],
+                }
+            ),
+        ],
+        "LinkageFinding": [call("get_account", {"player": ATTACKER}), linkage],
+        "EconomyFinding": [
+            call("search_events", {"type": "attack", "player": ATTACKER, "target": VICTIM}),
+            economy,
+        ],
+        "EnforcementContract": [
+            output(
+                {
+                    "goal": "Stop P-1101 bashing P-1102",
+                    "targets": [
+                        {
+                            "player": ATTACKER,
+                            "actions": ["warn_player", "restrict_attacks"],
+                            "finding_refs": ["EF-1"],
+                            "message": WARNING,
+                            "restrict_ticks": RESTRICT_TICKS,
+                        }
+                    ],
+                    "must_not_touch": [VICTIM],
+                }
+            )
+        ],
+    }
+    return script

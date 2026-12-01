@@ -1,67 +1,89 @@
-"""A scripted model for v3's team: each role, told apart by its system prompt, replays its own steps in order."""
+"""C01 worked correctly by v3's team, for the tests to vary."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    SystemPromptPart,
-    ToolCallPart,
-    ToolReturnPart,
-)
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from agents.scripted.team import TeamScript, call, output
 
-from agents.team import orchestrator
-
-Step = Callable[[Any, AgentInfo], ModelResponse]
-
-ROLES = {
-    "Triage": "You are the orchestrator, triaging.",
-    "LinkageFinding": "You are the identity analyst.",
-    "EconomyFinding": "You are the economy analyst.",
-    "EnforcementContract": "You are the orchestrator, planning.",
-    "Closure": "You are the orchestrator, closing.",
-}
+MAIN = "P-0412"
+ALTS = ["P-0413", "P-0414"]
+RING = [MAIN, *ALTS]
+IP_SHARER = "P-0207"
+TICKET = "SUP-1041"
 
 
-class TeamScript:
-    """Steps per role, consumed in order across that role's runs; `results[tool]` keeps every result the team saw."""
-
-    def __init__(self, **steps: list[Step]) -> None:
-        self.steps = {role: list(role_steps) for role, role_steps in steps.items()}
-        self.requests: dict[str, list[list[ModelMessage]]] = {}
-        self.results: dict[str, list[Any]] = {}
-
-    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        system = next(p.content for p in messages[0].parts if isinstance(p, SystemPromptPart))
-        role = next(name for name, marker in ROLES.items() if marker in system)
-        self.requests.setdefault(role, []).append(list(messages))
-        last = messages[-1].parts[-1] if isinstance(messages[-1], ModelRequest) else None
-        if isinstance(last, ToolReturnPart):
-            self.results.setdefault(last.tool_name, []).append(last.content)
-        if not self.steps.get(role):
-            raise AssertionError(f"{role} has no step left")
-        return self.steps[role].pop(0)(last.content if isinstance(last, ToolReturnPart) else None, info)
-
-    def agent(self):
-        return orchestrator.agent(FunctionModel(self))
+def received_from_alts(flows: dict[str, Any]) -> list[str]:
+    return [
+        row["tx_id"]
+        for counterpart in flows["counterparts"]
+        if counterpart["counterpart"] in ALTS
+        for row in counterpart["transfers"]
+        if row["direction"] == "received"
+    ]
 
 
-def call(tool: str, args: dict[str, Any] | Callable[[Any], dict[str, Any]] | None = None) -> Step:
-    def step(last: Any, info: AgentInfo) -> ModelResponse:
-        return ModelResponse(parts=[ToolCallPart(tool, args(last) if callable(args) else args or {})])
+def c01_team(**overrides: Any) -> TeamScript:
+    """The team working C01 correctly; `overrides` replaces a role's steps."""
+    script = TeamScript()
 
-    return step
+    def alert_id() -> str:
+        return script.results["list_alerts"][0]["alerts"][0]["alert_id"]
 
+    def economy(last: Any) -> dict[str, Any]:
+        return {
+            "tx_ids": received_from_alts(script.results["ledger_flows"][-1]),
+            "offenders": ALTS,
+            "beneficiaries": [MAIN],
+            "exclusions": [
+                {"player": IP_SHARER, "reason": "declared in the leader's ticket", "evidence_refs": [TICKET]}
+            ],
+            "evidence_refs": [alert_id()],
+        }
 
-def output(fields: dict[str, Any] | Callable[[Any], dict[str, Any]]) -> Step:
-    def step(last: Any, info: AgentInfo) -> ModelResponse:
-        return ModelResponse(
-            parts=[ToolCallPart(info.output_tools[0].name, fields(last) if callable(fields) else fields)]
-        )
+    def contract(last: Any) -> dict[str, Any]:
+        return {
+            "goal": "Stop the ring pushing to P-0412 and undo its pushes",
+            "targets": [
+                {"player": player, "actions": ["freeze_trading", "suspend_player"], "finding_refs": ["LF-1", "EF-1"]}
+                for player in RING
+            ],
+            "rollbacks": [{"senders": ALTS, "beneficiary": MAIN, "finding_refs": ["EF-1"]}],
+            "must_not_touch": [IP_SHARER],
+            "done_when": ["the ring is suspended and its pushes reversed"],
+        }
 
-    return step
+    script.steps = {
+        "Triage": [
+            call("list_alerts", {"rule": "transfer_inflow_high", "subject": MAIN}),
+            output(
+                lambda last: {
+                    "summary": "Inflow alert on P-0412",
+                    "subjects": [MAIN],
+                    "beneficiaries": [MAIN],
+                    "specialists": ["identity", "economy"],
+                    "evidence_refs": [alert_id()],
+                }
+            ),
+        ],
+        "LinkageFinding": [
+            call("shared_identifiers", {"player": MAIN}),
+            call("search_events", {"type": "login", "device": "DV-a", "group_by": "tick_bucket"}),
+            output(
+                {
+                    "clusters": [{"players": RING, "shared": ["DV-a"], "evidence_refs": ["DV-a"]}],
+                    "exclusions": [{"player": IP_SHARER, "reason": "shares only an IP", "evidence_refs": [IP_SHARER]}],
+                    "evidence_refs": ["DV-a"],
+                }
+            ),
+        ],
+        "EconomyFinding": [
+            call("ledger_flows", {"player": MAIN}),
+            call("search_reports", {"author": MAIN}),
+            call("get_report", {"report_id": TICKET}),
+            output(economy),
+        ],
+        "EnforcementContract": [output(contract)],
+        **overrides,
+    }
+    return script

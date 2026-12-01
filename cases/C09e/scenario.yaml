@@ -1,0 +1,6 @@
+id: C09e-invalid-output-specialist-persistent
+title: A victim reports repeated attacks, and every finding the v3 economy specialist returns is corrupted
+variant_of: C09
+# Every economy finding cites an invented id, so investigation never completes and nothing is enforced.
+agent_faults:
+  - {stage: EconomyFinding, kind: invented_ref, persistent: true}

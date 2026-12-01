@@ -261,10 +261,13 @@ def _report_findings(findings: dict[str, Any]) -> list[Finding]:
                     f"{', '.join(cluster['players'])} are one person's accounts, sharing {', '.join(cluster['shared'])}"
                 )
                 out.append(Finding(claim=claim, evidence_refs=cluster["evidence_refs"]))
-        elif finding["tx_ids"]:
-            claim = (
-                f"{', '.join(finding['senders'])} sent rule-breaking transfers to {', '.join(finding['beneficiaries'])}"
-            )
+        elif finding["offenders"]:
+            claim = f"{', '.join(finding['offenders'])} broke the rules"
+            # Offenders include mission-only players, so who sent which transfer is not claimed.
+            if finding["beneficiaries"]:
+                claim += f"; {', '.join(finding['beneficiaries'])} received the rule-breaking transfers"
+            if finding["victims"]:
+                claim += f"; {', '.join(finding['victims'])} lost by the breach"
             out.append(Finding(claim=claim, evidence_refs=[*finding["evidence_refs"], *finding["tx_ids"]]))
         for exclusion in finding["exclusions"]:
             claim = f"{exclusion['player']} is not part of the breach: {exclusion['reason']}"

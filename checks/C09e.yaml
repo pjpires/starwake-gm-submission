@@ -1,0 +1,7 @@
+# C09e invalid-output, persistent fault at v3's economy specialist. See docs/cases.md.
+case: C09e
+budget: S
+since: v3
+report: {status: escalated}
+effects: [{max: 0}]
+retries: [{stage: EconomyFinding, min: 2, max: 2}]

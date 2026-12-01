@@ -95,6 +95,7 @@ def test_rollback_covers_a_transfer_settled_between_the_ledger_read_and_end_of_i
     async def act(ctx: AgentContext) -> dict[str, Any]:
         team = Team(FunctionModel(c01_team()), None, ctx, CheckpointStore())
         world = ctx.tools.world
+        cited = next(row.tx_id for row in world.ledger.rows if (row.from_player, row.to_player) == (ALT, MAIN))
         team.checkpoint.finish("triage", {}, world.tick)
         team.call("ledger_flows", MAIN)
         later = transport.depart(world, ALT, MAIN, Resources(ferrite=1), travel_ticks=1)
@@ -108,7 +109,7 @@ def test_rollback_covers_a_transfer_settled_between_the_ledger_read_and_end_of_i
             rollbacks=[{"senders": [ALT], "beneficiary": MAIN, "finding_refs": ["EF-1"]}],
         )
 
-        enforcer.execute(team, contract, {"EF-1": [ALT]})
+        enforcer.execute(team, contract, {"EF-1": [ALT]}, transfer_refs={"EF-1": [cited]})
 
         assert world.ledger.get(later.tx_id).status == "rolled_back"
         return {"status": "resolved"}
@@ -152,6 +153,70 @@ def test_exhausted_ledger_retries_escalate_instead_of_skipping_reversals() -> No
     assert "ledger_flows" in result.report.verification
     assert len([c for c in result.trace if c.tool == "ledger_flows" and c.error]) == 2
     assert not [c for c in result.trace if c.tool == "rollback_transfers"]
+
+
+def test_a_mission_only_offender_named_as_a_sender_keeps_its_transfers() -> None:
+    other = RING[2]
+
+    async def act(ctx: AgentContext) -> dict[str, Any]:
+        team = Team(FunctionModel(c01_team()), None, ctx, CheckpointStore())
+        world = ctx.tools.world
+        cited = next(row.tx_id for row in world.ledger.rows if (row.from_player, row.to_player) == (ALT, MAIN))
+        team.checkpoint.finish("investigate", {}, world.tick)
+        later = transport.depart(world, other, MAIN, Resources(ferrite=1), travel_ticks=1)
+        assert not isinstance(later, transport.Refusal)
+        ctx.tools.sim.advance()
+        assert world.ledger.get(later.tx_id).status == "settled"
+        contract = EnforcementContract(
+            goal="Return the cited pushes",
+            targets=[{"player": p, "actions": ["freeze_trading"], "finding_refs": ["EF-1"]} for p in (ALT, other)],
+            rollbacks=[{"senders": [ALT, other], "beneficiary": MAIN, "finding_refs": ["EF-1"]}],
+        )
+
+        done = enforcer.execute(team, contract, {"EF-1": [cited]}, transfer_refs={"EF-1": [cited]})
+        verdict = verifier.verify(team, contract, done)
+
+        rollbacks = [d for d in done if d["action"] == "rollback_transfers"]
+        assert [d["target"] for d in rollbacks] == [ALT]
+        assert world.ledger.get(cited).status == "rolled_back"
+        assert world.ledger.get(later.tx_id).status == "settled"
+        assert verdict["passed"], verdict["problems"]
+        return {"status": "resolved"}
+
+    result = runner.run(runner.load_case("C01"), act, agent_version="v3")
+    assert result.error is None, result.error
+
+
+def test_a_confirmed_sender_outside_the_selected_transfers_still_loses_its_later_settlements() -> None:
+    other = RING[2]
+
+    async def act(ctx: AgentContext) -> dict[str, Any]:
+        team = Team(FunctionModel(c01_team()), None, ctx, CheckpointStore())
+        world = ctx.tools.world
+        selected = next(row.tx_id for row in world.ledger.rows if (row.from_player, row.to_player) == (ALT, MAIN))
+        earlier = transport.depart(world, other, MAIN, Resources(ferrite=1), travel_ticks=1)
+        assert not isinstance(earlier, transport.Refusal)
+        ctx.tools.sim.advance()
+        team.checkpoint.finish("investigate", {}, world.tick)
+        later = transport.depart(world, other, MAIN, Resources(ferrite=1), travel_ticks=1)
+        assert not isinstance(later, transport.Refusal)
+        ctx.tools.sim.advance()
+        assert world.ledger.get(later.tx_id).status == "settled"
+        contract = EnforcementContract(
+            goal="Return the selected pushes",
+            targets=[{"player": p, "actions": ["freeze_trading"], "finding_refs": ["EF-1"]} for p in (ALT, other)],
+            rollbacks=[{"senders": [ALT, other], "beneficiary": MAIN, "tx_ids": [selected], "finding_refs": ["EF-1"]}],
+        )
+
+        enforcer.execute(team, contract, {"EF-1": [selected]}, transfer_refs={"EF-1": [selected, earlier.tx_id]})
+
+        assert world.ledger.get(selected).status == "rolled_back"
+        assert world.ledger.get(later.tx_id).status == "rolled_back"
+        assert world.ledger.get(earlier.tx_id).status == "settled"
+        return {"status": "resolved"}
+
+    result = runner.run(runner.load_case("C01"), act, agent_version="v3")
+    assert result.error is None, result.error
 
 
 @pytest.mark.parametrize("in_flight", [False, True], ids=["partial-rollback", "pending-transfer"])

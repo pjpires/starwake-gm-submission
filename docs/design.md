@@ -55,7 +55,7 @@ Size the simulator to the cases; no line-count target.
 
 | Budget | Tool calls | Model requests | Input tokens per request | Cases |
 |---|---|---|---|---|
-| S | 40 | 40 | 24k | C02, C03, C08, C09a–c, C10 |
+| S | 40 | 40 | 24k | C02, C03, C08, C09a–e, C10 |
 | M | 75 | 80 | 32k | C01, C04, C05, C06 |
 | L | 150 | 160 | 32k | C07, C11 |
 
@@ -259,7 +259,7 @@ Optional: the run files already hold each run's trace, messages and provenance, 
 | Requirement | Evidence |
 |---|---|
 | End-to-end, context, multi-source | C01, C06; C03 budget |
-| Missing info, invalid output, failed service | C05, C09a–C09c; C04 lost response |
+| Missing info, invalid output, failed service | C05, C09a–C09e; C04 lost response |
 | Tools, MCP selection, typed outputs | [Section 3](#3-tools-and-mcp-server); successful `support` reads in C01 and C02; gatekeeper selection and C08 drift; validators |
 | Memory: origin, validity, correction, isolation | C11 |
 | Orchestrator plus 2 specialists; specialist failure | v3, C12 |

@@ -10,7 +10,7 @@ from agents.team.contracts import EnforcementContract
 def named_players(finding_id: str, finding: dict[str, Any]) -> set[str]:
     if finding_id.startswith("LF-"):
         return {player for cluster in finding["clusters"] for player in cluster["players"]}
-    return {*finding["senders"], *finding["beneficiaries"]}
+    return {*finding["offenders"], *finding["beneficiaries"]}
 
 
 def problems(contract: EnforcementContract, findings: dict[str, Any]) -> list[str]:

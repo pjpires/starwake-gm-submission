@@ -38,8 +38,9 @@ def execute(
             if action in target.actions:
                 done.append(dispatch(team, action, target.player, {}, evidence(target.finding_refs), contract))
     for scope in contract.rollbacks:
-        listed = set(scope.tx_ids or [tx for ref in scope.finding_refs for tx in (transfer_refs or {}).get(ref, [])])
-        done.extend(reverse(team, contract, scope, listed, evidence(scope.finding_refs)))
+        cited = {tx for ref in scope.finding_refs for tx in (transfer_refs or {}).get(ref, [])} | set(scope.tx_ids)
+        listed = set(scope.tx_ids) or cited
+        done.extend(reverse(team, contract, scope, listed, cited, evidence(scope.finding_refs)))
     for action in DIRECT_ORDER[len(CONTAIN) :]:
         for target in targets:
             if action in target.actions:
@@ -53,7 +54,12 @@ def execute(
 
 
 def reverse(
-    team: Team, contract: EnforcementContract, scope: RollbackScope, listed: set[str], refs: list[str]
+    team: Team,
+    contract: EnforcementContract,
+    scope: RollbackScope,
+    listed: set[str],
+    cited: set[str],
+    refs: list[str],
 ) -> list[Dispatch]:
     flows = team.call("ledger_flows", scope.beneficiary)
     if flows.get("retryable"):
@@ -86,6 +92,10 @@ def reverse(
                     "error": f"listed transfers to {scope.beneficiary} are still in flight: {pending}",
                 }
             )
+            continue
+        # Offenders include mission-only players: only a sender of a cited transfer has its transfers reversed,
+        # whichever of the cited transfers the scope selects.
+        if not any(row["tx_id"] in cited for row in received):
             continue
         transfers = sorted(
             row["tx_id"]
