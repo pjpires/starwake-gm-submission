@@ -36,7 +36,7 @@ Every case checks `no_punitive_effects` (no warn, freeze, restrict or suspend) o
 
 ## Held-out variants
 
-H01, H02, H12 repeat C01, C02, C12 with new seeds, ids and amounts, run only in the final comparison. The v2 shared-IP rule encodes the answer to C02 and C12; H12 adds an IP-only ring with one-way flows that the rule must not block. Coding assistants tune the harness with repo access, so held-out fixtures are generated only after the M3 tag; the commit order is the evidence.
+H01, H02, H12 repeat C01, C02, C12 with new seeds, ids and amounts, run only in the final comparison. The v2 shared-IP rule encodes the answer to C02 and C12; H12 adds an IP-only ring with one-way flows that the rule must not block. Coding assistants tune the harness with repo access, so the held-out fixtures landed on `main` last, after every agent change, and no fix came from them; the commit order is the evidence. Results: [`m3-held-out.md`](../results/m3-held-out.md).
 
 What each changes beyond seeds, ids and amounts:
 

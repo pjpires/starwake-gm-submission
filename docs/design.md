@@ -246,7 +246,7 @@ Keep immutable run artifacts; do not maintain three separate applications. Each 
 
 **One simulator, one grader, three agent versions.** Comparison runs use one pinned simulator and grader revision, so every version is scored under the same rules; the builder assembles the v1, v2 and v3 capability sets on it (`gm run C01 --agent v1`). The `m1`, `m2` and `m3` Git tags record what each milestone shipped; comparisons do not run from them. Cross-version pass rates and regressions use core checks only; checks tagged `since: v2` or `since: v3` are reported separately as capability coverage, so a v3 run failing a v3-only check is not an outcome regression against v2. A check tagged `through: v2` applies only up to v2. C09a–c run on every version, each fault at the stage it hits there: v1/v2's `ActionProposal` is v3's `EnforcementContract`, the last model output before any effect, and a retries check may list both stages. v3's report is written by code, so the `GMReport` faults have no v3 stage: on v3, C09c is graded on its outcome alone. Record unsupported capabilities explicitly.
 
-Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical world states across agents. Held-out variants are planned, generated only after the m3 tag; their results remain separate, and once used to tune, they cease to be held out.
+Report abuse stopped, innocent-player effects, approval violations, safe escalation, recovery, calls and tokens. Three repeats per case are a small reliability sample, not statistical proof. Tool-driven time intentionally makes extra calls costly; report ticks and use the same background schedule, without claiming identical world states across agents. Held-out variants landed last, after every agent change; their results are reported separately ([`m3-held-out.md`](../results/m3-held-out.md)), and once used to tune, they cease to be held out.
 
 Keep scenario and result schemas compatible across milestone tags where practical; otherwise document adapters and do not silently change historical expectations. Record baseline performance on common cases before tuning later versions.
 
@@ -268,7 +268,7 @@ Optional: the run files already hold each run's trace, messages and provenance, 
 | Persist, resume, revalidate permissions and effects | C07a, C07b |
 | Technical corrections (milestone 3) | C04 [v3] remediation specialist: approved config rollback, decoy change untouched, verified re-enable |
 | Synthetic data, local failures, .env | Seed, `tools:` injection, `.env.example` |
-| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm report` across versions, `results/m<N>-comparison.md`, same seeds, N=3; held-out variants planned after the m3 tag |
+| Baseline vs later versions | [Comparison protocol](#comparison-protocol); `gm report` across versions, `results/m<N>-comparison.md`, same seeds, N=3; held-out variants H01, H02, H12 reported separately |
 | Output quality beyond code | Judge scores plus calibration agreement |
 | Clean clone | `uv sync`, `pytest`, README commands in a fresh dir |
 
@@ -279,5 +279,5 @@ Optional: the run files already hold each run's trace, messages and provenance, 
 - Regex and data wrappers flag suspicious text but do not guarantee injection resistance; permissions and evidence validation contain its effects.
 - Intent records and world effects must survive the crash boundaries tested by C07. Test with a scripted agent before spending model calls.
 - C07's downtime sender is a new account, so recovery is tested whatever the agent froze earlier.
-- Held-out variants, planned after the m3 tag, should change causal structure as well as identifiers; three repetitions and a small judge sample support limited conclusions only.
+- Held-out variants change identifiers and, in H12 only, causal structure; three repetitions and a small judge sample support limited conclusions only.
 - Select the model and API budget before batch runs. Do not infer performance from the planned architecture or predicted passes.
